@@ -515,3 +515,16 @@ clipped) are unchanged.
 **Superseded, not wrong.** True when written; `SOH-13` adds the four audited
 baselines beside Ridge. `SOH-11`'s text now says so rather than standing as a
 claim the catalog no longer satisfies.
+
+## NP — optional protocol validation
+
+These requirements separate numerical reproduction, workflow observations and scientific interpretation. See [Protocol validation](PROTOCOL_VALIDATION.md) for commands, decision criteria and limitations. The scripts below live under `scripts/protocol_validation/`. Local checks leave server verification to the repository owner.
+
+| ID | Requirement | Implementation | Status and remaining check |
+| --- | --- | --- | --- |
+| NP-01 | Choose a split explicitly, preserve optional advice and test proposed changes | `batteryml_web/app.py`, `guidance.py`, `local_inference/` | PARTIAL — independent human review of the exported advice |
+| NP-02 | Match native and assisted routes and record observed effort | `routes.py`, `observer.html`, `timing.py` | PARTIAL — paired operator measurements |
+| NP-03a | Audit physical cycle boundaries and endpoint padding | `matr.py`, `public_matr.py` | PARTIAL — upstream preparation of the published voltage-grid curves is outside the audit |
+| NP-03b | Detect direct capacity inputs and test possible SOH proxies | `matr.py`, `soh.py` | PARTIAL — same-cycle proxies and scaler drift require review |
+| NP-04 | Exercise a second dataset and independent test cohort | `hust.py`, `public_matr.py` | PARTIAL — measured threshold events needed for HUST accuracy claims |
+| NP-05 | Compare fixed controls and quantify error concentration | `archive.py`, `lifetime.py` | PARTIAL — application-specific acceptance must be established independently |

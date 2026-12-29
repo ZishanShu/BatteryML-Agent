@@ -90,3 +90,13 @@ Rules:
 Answer with short sections: what the run does; model and key hyperparameters;
 data split; features and label; anything a user should check before running.
 """
+
+
+def build_run_guidance_prompt(action: str, evidence: str) -> str:
+    """The three optional Command & Run / Logs & Debug requests."""
+    instruction = {
+        "explain_command": "Explain this BatteryML command",
+        "explain_error": "Explain this error summary and suggest next action",
+        "next_action": "Suggest the next action after this BatteryML run",
+    }[action]
+    return f"{instruction}: {evidence}. Return suggestion only."

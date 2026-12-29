@@ -8,6 +8,8 @@ Previous guides (archived, V1): [English](./README_v1.md) · [简体中文](./RE
 
 </div>
 
+[Run the optional validation experiments](docs/PROTOCOL_VALIDATION.md) for MATR, HUST, configuration guidance, capacity checks and paired timing.
+
 BatteryML-Agent is a locally deployed website and command-line toolkit with
 **two equal core tasks**: battery **RUL / lifetime prediction** and
 **state-of-health (SOH) estimation**. Both are built in, run in the same

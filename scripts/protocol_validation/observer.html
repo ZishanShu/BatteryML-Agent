@@ -1,0 +1,566 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>BatteryML 配对观察记录</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.55 system-ui,sans-serif;color:#192c40;background:#f3f6f7;margin:0}main{max-width:1120px;margin:auto;padding:22px 16px 64px}
+h1{font-size:25px;margin:0}h2{font-size:17px;margin:0 0 9px}p{margin:6px 0;color:#455c6a}section{background:white;border:1px solid #d6e1e6;padding:16px 18px;border-radius:12px;margin-top:14px}
+.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}button,select,input{font:inherit;border:1px solid #bccbd4;border-radius:7px;padding:8px 12px;color:inherit;background:#fff}button{cursor:pointer;font-weight:550}button:enabled:hover{outline:2px solid #53aaab}button:disabled{opacity:.5;cursor:default}button.primary,.chosen{color:white;background:#065e60;border-color:#065e60}button.wait{background:#fff6dd;color:#6c4300;border-color:#dec796}.end{color:#922f0f;background:#fff2ed}
+label{display:inline-block}input[type=text]{width:116px}input[type=checkbox]{width:17px;height:17px;vertical-align:middle;accent-color:#075e60}#clocks{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:9px;margin:13px 0}#clocks div{padding:10px;background:#eef5f7;border-radius:8px;font-size:13px}#clocks b{display:block;font:600 21px/1.6 ui-monospace,monospace;color:#124d56}#stage{font-weight:bold;color:#065e60}#notice{color:#99360f}#history,#list{max-height:260px;overflow:auto}table{width:100%;border-collapse:collapse;font-size:14px;white-space:nowrap;text-align:left;font-variant-numeric:tabular-nums}td,th{padding:6px 9px;border-bottom:1px solid #e0e9eb}th{background:#edf3f5;position:sticky;top:0}
+small{color:#53687b}.checks{display:flex;flex-wrap:wrap;gap:7px 18px;margin:12px 0}hr{border:0;border-top:1px solid #e1e7eb;margin:13px 0}#pairmsg{font-weight:600}summary{cursor:pointer}button:focus-visible{outline:3px solid #be7602}
+</style></head><body><main>
+<h1>BatteryML 配对观察记录</h1>
+<p>MATR / XGBoost · CPU · seed 0　｜　A 为原版 BatteryML CLI，B 为 Quick experience，两端均关闭 LLM。</p>
+<small id="storage"></small>
+<section>
+<div class="row">
+<label>操作者代号 <input id="op" type="text" autocomplete="off" placeholder="仅填代号" maxlength="16"></label>
+<label>配对轮次 <input id="trial" type="number" min="1" max="999" value="1" style="width:85px"></label>
+<label>执行顺序 <select id="order"><option value="AB">A → B</option><option value="BA">B → A</option></select></label>
+<button id="start" class="primary">开始观察</button></div>
+<p id="notice" role="status"></p>
+<small>先备好相同的数据、环境和缓存，并为每条路线准备新工作区。从打开路线开始计时，直至操作者保存并核对全部结果。只使用匿名代码。</small>
+</section>
+<section>
+<div class="row"><h2 style="margin:0">现场计时</h2><span id="stage">未开始</span></div>
+<div id="clocks"></div>
+<div class="row" id="phases"></div>
+<p><small>切换阶段不计步。首次设置时切入配置，确认运行方案时切出。等待结束后手动切回活动阶段。暂停只用于无关中断，墙钟继续走。</small></p>
+<hr>
+<h2>每次实际提交只记一次</h2>
+<div class="row" id="actions"></div>
+<div class="row" style="margin:10px 0">
+<label><input type="checkbox" id="retry"> 下一步为重试</label>
+<button id="review">核阅一次</button><button id="error">记录一次失败</button><button id="undo">撤销最近一次计数</button></div>
+<small>首次和重试都计入总步数。同一个启动命令只点“启动”，无需再点“命令”。核阅和失败事件单独记录。</small>
+<hr><div class="row"><button id="pause">暂停</button><button id="finish" class="end">停止计时</button><span id="latest"></span></div>
+</section>
+<section id="verify" hidden>
+<h2>停止后核验</h2><p id="verifyTitle"></p>
+<label>本次结果 <select id="outcome"><option value="pending">待核验</option><option value="complete">完成</option><option value="failed">失败</option><option value="incomplete">部分完成或中断</option></select></label>
+<div id="flags" class="checks"></div>
+<button class="primary" id="save">保存核验</button>
+<small>只勾选已查证的项目。第二条路线结束后核对两组实际结果。漏项保留在明细中。</small>
+</section>
+<section>
+<h2>配对结果与导出</h2>
+<div id="list"></div>
+<p id="pairmsg"></p>
+<div class="row">
+<button id="runs">全部运行 CSV</button><button id="events">全部事件 CSV</button><button id="pairs">配对差值 CSV</button>
+<button id="clear" style="margin-left:auto">清除本机记录</button>
+</div>
+<small>差值按 B 减 A 计算。仅对完成、核验齐全且数值等价的同人同轮记录计算。导出时会保留失败和不完整记录。</small>
+</section>
+<section><h2>当前或最近一次的事件记录</h2><div id="history"></div></section>
+</main>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id),
+  key = 'batteryml-observer-v1';
+// Keep all operator and local storage values out of interpreted markup.
+function element(tag, value) {
+  const node = document.createElement(tag);
+  if (value !== undefined) node.textContent = value;
+  return node;
+}
+function showTable(container, labels, rows, empty) {
+  container.replaceChildren();
+  if (!rows.length) {
+    container.textContent = empty;
+    return;
+  }
+  const table = element('table'),
+    header = element('tr');
+  for (const label of labels) header.append(element('th', label));
+  table.append(header);
+  for (const fields of rows) {
+    const tr = element('tr');
+    for (const field of fields) {
+      const td = element('td');
+      if (field instanceof Node) td.append(field);
+      else td.textContent = field;
+      tr.append(td);
+    }
+    table.append(tr);
+  }
+  container.append(table);
+}
+const phases = {
+  open: '打开与准备',
+  config: '配置与审核',
+  launch: '启动与操作',
+  compute: '等待计算',
+  wait: '其他等待',
+  inspect: '检查结果',
+  export: '导出与核验',
+  pause: '暂停',
+};
+const actions = { command: '命令', edit: '保存编辑', select: '确认选择', trigger: '启动', download: '保存或导出' };
+const flags = {
+  matched: '版本、输入、缓存与设备已核对',
+  plan: '目标、窗口、划分、变换与参数一致',
+  files: '配置、预测、指标和日志已保存并核对',
+  ids: '核对 41 个训练电芯和 42 个测试电芯的身份',
+  valid_time: '计时和计步记录完整',
+  equivalent: '两条路线预测和指标满足预设容差',
+};
+let records = [],
+  run = null,
+  selected = null,
+  canStore = true,
+  base = 0,
+  stamp = 0;
+const label = (r) =>
+  r.op + ' / 第 ' + r.trial + ' 轮 / ' + r.route + ' · ' + (r.route === 'A' ? '原版 CLI' : 'Quick experience');
+const pairKey = (r) => r.op + '_' + r.trial,
+  isActive = (p) => !['wait', 'compute', 'pause'].includes(p);
+const sec = (n) => (n / 1000).toFixed(3),
+  view = (n) => (n / 1000).toFixed(1) + ' s',
+  now = () => new Date().toISOString();
+function persist() {
+  if (canStore)
+    try {
+      localStorage.setItem(key, JSON.stringify(records));
+    } catch (e) {
+      canStore = false;
+    }
+  $('storage').textContent = canStore
+    ? '全程离线。匿名记录保存在本浏览器，换设备前请导出 CSV。'
+    : '本浏览器不支持本地保存。关闭页面前请导出全部 CSV。';
+}
+try {
+  const saved = JSON.parse(localStorage.getItem(key) || '[]');
+  if (!Array.isArray(saved) || !saved.every((r) => Array.isArray(r.events) && r.check)) throw new Error();
+  records = saved;
+} catch (e) {
+  canStore = false;
+  $('notice').textContent = '本地存储不可读。本次仅在内存中记录，请及时导出 CSV。';
+}
+function pairOf(r) {
+  return records.filter((x) => pairKey(x) === pairKey(r));
+}
+function elapsed() {
+  return run ? base + Math.max(0, Math.round(performance.now() - stamp)) : 0;
+}
+function tally(r, time = r.elapsed) {
+  let a = {
+    active: 0,
+    wait: 0,
+    compute: 0,
+    config: 0,
+    pause: 0,
+    steps: 0,
+    retries: 0,
+    reviews: 0,
+    failures: 0,
+    wall: time,
+    export: 0,
+  };
+  let removed = new Set(r.events.filter((e) => e.kind === 'undo').map((e) => e.ref));
+  r.events.forEach((e, i) => {
+    const d = (r.events[i + 1]?.ms ?? time) - e.ms;
+    if (e.phase in phases) {
+      if (isActive(e.phase)) a.active += d;
+      else if (e.phase !== 'pause') a.wait += d;
+      if (['compute', 'config', 'pause', 'export'].includes(e.phase)) a[e.phase] += d;
+    }
+    if (!removed.has(e.n)) {
+      if (e.kind in actions) {
+        a.steps++;
+        a.retries += Number(e.retry);
+      }
+      if (e.kind === 'review') a.reviews++;
+      if (e.kind === 'error') a.failures++;
+    }
+  });
+  return a;
+}
+function record(kind, phase = run.phase, retry = false, ref = '') {
+  run.elapsed = elapsed();
+  run.phase = phase;
+  run.events.push({ n: run.events.length + 1, utc: now(), ms: run.elapsed, kind, phase, retry, ref });
+  persist();
+  render();
+}
+function start() {
+  const op = $('op').value.trim(),
+    trial = Number($('trial').value),
+    order = $('order').value;
+  if (!/^[A-Za-z][A-Za-z0-9_-]{0,15}$/.test(op) || !Number.isInteger(trial) || trial < 1 || trial > 999) {
+    $('notice').textContent = '代号须用英文字母开头，可用数字、下划线和短横线。轮次为 1 至 999 的整数。';
+    return;
+  }
+  let set = pairOf({ op, trial });
+  if (set.length >= 2 || set.some((r) => r.order !== order)) {
+    $('notice').textContent = '该配对已有两次记录或顺序不一致。请检查代号、轮次和顺序。';
+    return;
+  }
+  $('notice').textContent = '';
+  $('verify').hidden = true;
+  selected = null;
+  run = {
+    op,
+    trial,
+    order,
+    index: set.length + 1,
+    route: order[set.length],
+    started: now(),
+    ended: '',
+    phase: 'open',
+    elapsed: 0,
+    events: [],
+    check: {},
+    outcome: 'recording',
+  };
+  run.id = pairKey(run) + '_' + run.route;
+  records.push(run);
+  base = 0;
+  stamp = performance.now();
+  $('retry').checked = false;
+  record('start', 'open');
+}
+function finish() {
+  let r = run;
+  record('stop', 'end');
+  r.ended = r.events.at(-1).utc;
+  r.outcome = 'pending';
+  run = null;
+  persist();
+  verify(r);
+  render();
+}
+function verify(r) {
+  selected = r;
+  $('verify').hidden = false;
+  $('verifyTitle').textContent = label(r);
+  $('outcome').value = r.outcome;
+  $('flags').replaceChildren();
+  for (const [k, v] of Object.entries(flags)) {
+    if (k === 'equivalent' && r.index !== 2) continue;
+    const input = element('input'),
+      name = element('label');
+    input.type = 'checkbox';
+    input.id = 'v_' + k;
+    input.checked = !!r.check[k];
+    name.append(input, ' ' + v);
+    $('flags').append(name);
+  }
+}
+function save() {
+  let r = selected;
+  r.outcome = $('outcome').value;
+  for (let k in flags) if ($('v_' + k)) r.check[k] = $('v_' + k).checked;
+  r.events.push({
+    n: r.events.length + 1,
+    utc: now(),
+    ms: r.elapsed,
+    kind: 'verify',
+    phase: 'end',
+    retry: false,
+    ref:
+      r.outcome +
+      '|' +
+      Object.keys(r.check)
+        .filter((k) => r.check[k])
+        .join('|'),
+  });
+  $('verify').hidden = true;
+  selected = null;
+  persist();
+  render();
+}
+function lastAction(r) {
+  const removed = new Set(r.events.filter((e) => e.kind === 'undo').map((e) => e.ref));
+  return [...r.events]
+    .reverse()
+    .find((e) => (e.kind in actions || ['review', 'error'].includes(e.kind)) && !removed.has(e.n));
+}
+function pairResults() {
+  return records
+    .filter((r) => r.index === 1)
+    .map((first) => {
+      let set = pairOf(first),
+        a = set.find((r) => r.route === 'A'),
+        b = set.find((r) => r.route === 'B');
+      let state =
+        set.length !== 2
+          ? 'unpaired'
+          : set.some((r) => r.outcome !== 'complete')
+            ? 'unfinished'
+            : set.some(
+                  (r) =>
+                    !Object.keys(flags)
+                      .filter((k) => k !== 'equivalent')
+                      .every((k) => r.check[k]) ||
+                    !r.ended ||
+                    tally(r).config <= 0 ||
+                    tally(r).export <= 0 ||
+                    tally(r).steps === 0,
+                )
+              ? 'unchecked'
+              : !set[1].check.equivalent
+                ? 'unverified_match'
+                : 'eligible';
+      let row = {
+        operator: first.op,
+        trial: first.trial,
+        order: first.order,
+        run_A: a?.id || '',
+        run_B: b?.id || '',
+        status: state,
+      };
+      // Retain raw observations even when a pair fails eligibility.
+      for (const [route, item] of [
+        ['A', a],
+        ['B', b],
+      ]) {
+        const t = item ? tally(item) : null;
+        row['outcome_' + route] = item?.outcome || '';
+        row[route + '_steps'] = t ? t.steps : '';
+        row[route + '_config_s'] = t ? sec(t.config) : '';
+        row[route + '_active_s'] = t ? sec(t.active) : '';
+      }
+      for (let k of ['steps', 'retries', 'config', 'active', 'wait', 'wall']) {
+        const count = ['steps', 'retries'].includes(k),
+          key = 'B_minus_A_' + k + (count ? '' : '_s');
+        row[key] = state === 'eligible' ? (count ? tally(b)[k] - tally(a)[k] : sec(tally(b)[k] - tally(a)[k])) : '';
+      }
+      return row;
+    });
+}
+const baseFields = (r) => ({
+  run_id: r.id,
+  operator: r.op,
+  trial: r.trial,
+  order: r.order,
+  position: r.index,
+  route: r.route === 'A' ? 'BatteryML_CLI' : 'Quick_experience',
+  llm: 'off',
+});
+function asRun(r) {
+  let t = tally(r),
+    row = {
+      ...baseFields(r),
+      start_utc: r.started,
+      stop_utc: r.ended,
+      outcome: r.outcome,
+      manual_steps: t.steps,
+      retries: t.retries,
+      reviews: t.reviews,
+      failures: t.failures,
+    };
+  for (let k of ['config', 'active', 'wait', 'compute', 'pause', 'export', 'wall']) row[k + '_s'] = sec(t[k]);
+  for (let k in flags) row[k] = k === 'equivalent' && r.index === 1 ? '' : Number(!!r.check[k]);
+  return row;
+}
+function asEvents(r) {
+  return r.events.map((e, i) => ({
+    ...baseFields(r),
+    event: e.n,
+    utc: e.utc,
+    elapsed_s: sec(e.ms),
+    event_type: e.kind,
+    phase_after: e.phase,
+    phase_duration_to_next_event_s: sec((r.events[i + 1]?.ms ?? r.elapsed) - e.ms),
+    retry: Number(e.retry),
+    ref: e.ref,
+  }));
+}
+function download(prefix, rows) {
+  if (!rows.length) return;
+  const fields = Object.keys(rows[0]),
+    quote = (x) => {
+      let value = String(x);
+      if (/^[\s]*[=+@-]/.test(value) && !/^-[0-9]+(?:\.[0-9]+)?$/.test(value)) value = "'" + value;
+      return '"' + value.replaceAll('"', '""') + '"';
+    };
+  const text = [fields, ...rows.map((r) => fields.map((k) => r[k]))].map((rr) => rr.map(quote).join(',')).join('\r\n');
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob(['\uFEFF', text], { type: 'text/csv;charset=utf-8' }));
+  link.download = prefix + '.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+}
+function clocks() {
+  const r = run || records.at(-1);
+  let t = r ? tally(r, run ? elapsed() : r.elapsed) : null;
+  const fields = {
+    手动步数: t?.steps,
+    其中重试: t?.retries,
+    配置用时: t && view(t.config),
+    总动手用时: t && view(t.active),
+    等待用时: t && view(t.wait),
+    墙钟用时: t && view(t.wall),
+  };
+  $('clocks').replaceChildren(
+    ...Object.entries(fields).map(([k, v]) => {
+      const box = element('div', k);
+      box.append(element('b', v ?? '—'));
+      return box;
+    }),
+  );
+}
+const states = { pending: '待核验', complete: '完成', failed: '失败', incomplete: '部分完成或中断', recording: '计时中' };
+function render() {
+  clocks();
+  let r = run || records.at(-1),
+    paused = run?.phase === 'pause';
+  $('stage').textContent = r ? label(r) + '　' + (run ? phases[run.phase] : states[r.outcome]) : '未开始';
+  for (let id of ['op', 'trial', 'order', 'start']) $(id).disabled = !!run || !!selected;
+  for (let el of $('phases').children) {
+    el.disabled = !run || paused;
+    el.className = el.value === run?.phase ? 'chosen' : ['wait', 'compute'].includes(el.value) ? 'wait' : '';
+  }
+  for (let el of [...$('actions').children, $('retry'), $('review')]) el.disabled = !run || !isActive(run.phase);
+  $('undo').disabled = !run || !lastAction(run);
+  $('error').disabled = !run || paused;
+  $('pause').disabled = $('finish').disabled = !run;
+  $('pause').textContent = paused ? '恢复' : '暂停';
+  for (let id of ['runs', 'events', 'pairs', 'clear']) $(id).disabled = !!run || !records.length || !!selected;
+  $('latest').textContent = r ? '核阅 ' + tally(r).reviews + ' 次，失败 ' + tally(r).failures + ' 次' : '';
+  const names = {
+    ...actions,
+    start: '开始',
+    phase: '切换阶段',
+    pause: '暂停',
+    resume: '恢复',
+    error: '失败',
+    stop: '停止',
+    undo: '撤销',
+    review: '核阅',
+    verify: '核验',
+    interrupted: '页面中断',
+  };
+  showTable(
+    $('history'),
+    ['序号', '秒', '事件', '随后阶段'],
+    [...(r?.events || [])]
+      .reverse()
+      .map((e) => [
+        e.n,
+        sec(e.ms),
+        names[e.kind] + (e.retry ? '（重试）' : '') + (e.kind === 'undo' ? ' #' + e.ref : ''),
+        phases[e.phase] || '已停止',
+      ]),
+    '暂无记录',
+  );
+  showTable(
+    $('list'),
+    ['运行', '状态', '步数', '配置 / 秒', '动手 / 秒', '单次记录'],
+    records.map((x, i) => {
+      const a = asRun(x),
+        links = element('span');
+      for (const [k, n] of [
+        ['v', '核验'],
+        ['r', '运行 CSV'],
+        ['e', '事件 CSV'],
+      ]) {
+        const button = element('button', n);
+        button.dataset.i = i;
+        button.dataset.k = k;
+        button.disabled = !!(run || selected);
+        links.append(button);
+      }
+      return [x.id, states[x.outcome], a.manual_steps, a.config_s, a.active_s, links];
+    }),
+    '尚未记录运行',
+  );
+  const statusText = {
+    unfinished: '未全部完成',
+    unpaired: '缺少第二条路线',
+    unchecked: '核验或阶段记录不全',
+    unverified_match: '未确认数值等价',
+  };
+  $('pairmsg').textContent = pairResults()
+    .map(
+      (x) =>
+        x.operator +
+        ' / ' +
+        x.trial +
+        '　' +
+        (x.status === 'eligible'
+          ? 'B − A　步数 ' + x.B_minus_A_steps + '，配置 ' + x.B_minus_A_config_s + ' s，动手 ' + x.B_minus_A_active_s + ' s'
+          : statusText[x.status]),
+    )
+    .join('　｜　');
+}
+for (const [k, v] of Object.entries(phases))
+  if (k !== 'pause') {
+    let btn = document.createElement('button');
+    btn.value = k;
+    btn.textContent = v;
+    btn.onclick = () => {
+      if (run.phase !== k) record('phase', k);
+    };
+    $('phases').append(btn);
+  }
+for (const [k, v] of Object.entries(actions)) {
+  let btn = document.createElement('button');
+  btn.value = k;
+  btn.textContent = v + ' +1';
+  btn.onclick = () => {
+    record(k, run.phase, $('retry').checked);
+    $('retry').checked = false;
+  };
+  $('actions').append(btn);
+}
+$('list').onclick = (e) => {
+  if (!e.target.dataset.k) return;
+  let r = records[+e.target.dataset.i],
+    k = e.target.dataset.k;
+  if (k === 'v') {
+    verify(r);
+    render();
+    $('verify').scrollIntoView({ block: 'center' });
+  } else download(r.id + (k === 'r' ? '_run' : '_events'), k === 'r' ? [asRun(r)] : asEvents(r));
+};
+$('start').onclick = start;
+$('finish').onclick = finish;
+$('save').onclick = save;
+$('review').onclick = () => record('review');
+$('error').onclick = () => record('error');
+$('undo').onclick = () => record('undo', run.phase, false, lastAction(run).n);
+$('pause').onclick = () => {
+  if (run.phase === 'pause') record('resume', run.before);
+  else {
+    run.before = run.phase;
+    record('pause', 'pause');
+  }
+};
+$('runs').onclick = () => download('runs', records.map(asRun));
+$('events').onclick = () => download('events', records.flatMap(asEvents));
+$('pairs').onclick = () => download('pairs', pairResults());
+$('clear').onclick = () => {
+  if (confirm('确认已导出需要的 CSV？清除后无法恢复。')) {
+    records = [];
+    persist();
+    render();
+  }
+};
+if (records.at(-1)?.outcome === 'recording') {
+  let r = records.at(-1);
+  r.outcome = 'incomplete';
+  r.events.push({
+    n: r.events.length + 1,
+    ms: r.elapsed,
+    utc: now(),
+    kind: 'interrupted',
+    phase: 'end',
+    retry: false,
+    ref: '',
+  });
+  $('notice').textContent = '上次计时被中断，仅保留到最后一次记录。请保留原记录并换轮次重测。';
+}
+persist();
+render();
+setInterval(() => {
+  if (run) clocks();
+}, 250);
+window.addEventListener('beforeunload', (e) => {
+  if (run) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+</script></body></html>

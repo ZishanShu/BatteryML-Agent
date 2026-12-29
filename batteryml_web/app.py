@@ -16,7 +16,7 @@ import streamlit as st
 import torch
 import yaml
 
-from batteryml_web.agent.failure_taxonomy import classify_llm_failure
+from batteryml_web.agent.failure_taxonomy import classify_llm_failure, redact
 from batteryml_web.agent.result_agent import explain_run_result
 from batteryml_web.agent.result_analysis import (
     build_analysis_context,
@@ -30,6 +30,7 @@ from batteryml_web.agent.catalog import REQUEST_TEMPLATE_STRUCTURE
 from batteryml_web.agent.config_explanation import (
     CONFIG_EXPLANATION_SYSTEM_PROMPT,
     build_config_explanation_prompt,
+    build_run_guidance_prompt,
 )
 from batteryml_web.agent.execution import build_run_command
 from batteryml_web.agent.executor import discover_artifacts
@@ -2286,10 +2287,49 @@ def set_llm_not_configured_message(output_key: str):
 
 
 def require_llm_or_show_message(output_key: str) -> bool:
+    # A failed attempt must never offer the preceding answer as its record.
+    st.session_state.pop(f"{output_key}_exchange", None)
     if not is_llm_configured():
         set_llm_not_configured_message(output_key)
         return False
     return True
+
+
+def _request_guidance(output_key: str, action: str, prompt: str, *, system_prompt=None) -> str:
+    """NP-01. A button click sends one request with the shared settings."""
+    credentials = llm_credentials()
+    exchange = {}
+
+    def clean(value):
+        text = str(value or "").replace(str(REPO_ROOT), "<repo>")
+        if credentials["api_key"]:
+            text = text.replace(credentials["api_key"], "[redacted]")
+        text = re.sub(r"https?://[^\s]+", "[URL]", text, flags=re.I)
+        text = re.sub(r"(?i)(password|token|secret|api[_-]?key)\s*[:=]\s*[^\s]+",
+                      r"\1=[redacted]", text)
+        return redact(text)
+
+    answer = run_llm_prompt(
+        clean(prompt), **credentials, system_prompt=system_prompt, exchange=exchange
+    )
+    answer = clean(answer)
+    # Export only the allowlisted fields. A provider may echo credentials,
+    # headers or request details in either its payload or an exception.
+    if exchange.get("stage") == "received":
+        body = exchange["request_body"]
+        metadata = exchange.get("response_meta", {})
+        record = {
+            "action": action, "sent_at": exchange["sent_at"],
+            "received_at": exchange["received_at"],
+            "model": clean(body["model"]), "returned_model": clean(metadata.get("model")),
+            "response_id": clean(metadata.get("id")), "temperature": body["temperature"],
+            "stream": body["stream"], "timeout_s": exchange["timeout_s"],
+            "messages": body["messages"], "answer": answer,
+            "review_status": "pending", "redacted": True,
+        }
+        explanation_record.assert_no_secret(record, [credentials["api_key"]])
+        st.session_state[f"{output_key}_exchange"] = json.dumps(record, indent=2, ensure_ascii=False)
+    return answer
 
 
 def _set_llm_output(output_key: str, text: str, save_path: Path | None = None) -> None:
@@ -2386,7 +2426,15 @@ def render_run_model_llm_output_panel(output_key: str, title: str, subtitle: str
         with b2:
             if st.button("Clear output", key=f"clear_{output_key}", use_container_width=True):
                 st.session_state.pop(output_key, None)
+                st.session_state.pop(f"{output_key}_exchange", None)
                 st.rerun()
+        record = st.session_state.get(f"{output_key}_exchange")
+        if record:
+            st.download_button(
+                "Download request and answer (JSON)", data=record, mime="application/json",
+                file_name=f"{output_key}.json", key=f"exchange_{output_key}",
+            )
+            st.caption("Review the record for private data before sharing. Verify any advice before acting.")
     else:
         st.markdown(
             """
@@ -2603,6 +2651,15 @@ def render_run_model_page():
                 st.session_state.pop("run_model_select", None)
             model = st.selectbox("Model", options=available_models or [""], index=0, key="run_model_select", disabled=not available_models)
             st.session_state["selected_model"] = model if available_models else ""
+            config_paths = configs.get((ds, task_choice, model), [])
+            config_path = config_paths[0] if config_paths else None
+            if len(config_paths) > 1:
+                if st.session_state.get("run_config_select") not in config_paths:
+                    st.session_state.pop("run_config_select", None)
+                config_path = st.selectbox(
+                    "Protocol configuration", config_paths,
+                    key="run_config_select", format_func=_home_display_path,
+                )
             device = st.selectbox("Device", ["cpu", "cuda"], index=0 if st.session_state.get("selected_device", "cpu") == "cpu" else 1, key="run_device_select")
             # The device the user chose is the device that is recorded and
             # run; one this machine cannot provide blocks Run (Command & Run
@@ -2615,8 +2672,6 @@ def render_run_model_page():
             seed = st.number_input("Seed", min_value=0, value=int(st.session_state.get("run_seed", 0)), step=1, key="run_seed_input")
             st.session_state["run_seed"] = int(seed)
         with right:
-            config_paths = configs.get((ds, task_choice, model), [])
-            config_path = config_paths[0] if config_paths else None
             workspace_dir = Path(_run_model_workspace(ds, model, config_path))
             info = readiness[ds]
             st.markdown("**Selected config summary**")
@@ -2645,7 +2700,8 @@ def render_run_model_page():
                                     config_text = config_file.read_text(encoding="utf-8") if config_file and config_file.is_file() else None
                                 except OSError:
                                     config_text = None
-                                response = run_llm_prompt(
+                                response = _request_guidance(
+                                    "run_model_config_llm_output", "explain_config",
                                     build_config_explanation_prompt(
                                         dataset=ds,
                                         task=task_choice,
@@ -2654,7 +2710,6 @@ def render_run_model_page():
                                         config_path=str(config_path),
                                         config_text=config_text,
                                     ),
-                                    **llm_credentials(),
                                     system_prompt=CONFIG_EXPLANATION_SYSTEM_PROMPT,
                                 )
                             set_llm_connection_result(True, "LLM request completed.")
@@ -2671,7 +2726,8 @@ def render_run_model_page():
                     if require_llm_or_show_message("run_model_config_llm_output"):
                         try:
                             with st.spinner("Calling LLM assistant..."):
-                                response = run_llm_prompt(
+                                response = _request_guidance(
+                                    "run_model_config_llm_output", "suggest_config",
                                     build_config_suggestion_prompt(
                                         dataset=ds,
                                         task=task_choice,
@@ -2681,7 +2737,6 @@ def render_run_model_page():
                                         dataset_readiness={"ready": info["ready"], "raw_exists": info["raw_exists"], "processed_exists": info["processed_exists"]},
                                         available_configs=[f"{k[0]} | {k[1]} | {k[2]} -> {v}" for k, v in list(configs.items())],
                                     ),
-                                    **llm_credentials(),
                                     system_prompt="You are an assistant for a BatteryML web protocol platform. Provide suggestions only. Do not modify raw data, metrics, predictions, or config files.",
                                 )
                             set_llm_connection_result(True, "LLM request completed.")
@@ -2698,12 +2753,7 @@ def render_run_model_page():
         render_run_model_llm_output_panel("run_model_config_llm_output", "Config guidance", "Config guidance", "Config assistant")
 
     with tabs[2]:
-        ds = st.session_state.get("selected_dataset", "MATR")
-        task_choice = st.session_state.get("selected_task", config_task.TASK_RUL)
-        model = st.session_state.get("selected_model", "")
-        config_paths = configs.get((ds, task_choice, model), [])
-        config_path = config_paths[0] if config_paths else None
-        workspace_dir = Path(_run_model_workspace(ds, model, config_path))
+        # Run the same file shown in the configuration summary and sent for guidance.
         st.write(f"**Dataset:** {ds}")
         st.write(f"**Task:** {task_choice}")
         st.write(f"**Model:** {model if model else 'Not configured'}")
@@ -2733,9 +2783,14 @@ def render_run_model_page():
                 if require_llm_or_show_message("run_model_command_llm_output"):
                     try:
                         with st.spinner("Generating LLM suggestion..."):
-                            response = run_llm_prompt(f"Explain this BatteryML command: {' '.join(command)}. Return suggestion only.")
+                            response = _request_guidance(
+                                "run_model_command_llm_output", "explain_command",
+                                build_run_guidance_prompt("explain_command", " ".join(command)),
+                            )
+                        set_llm_connection_result(True, "LLM request completed.")
                     except Exception as exc:
-                        response = f"LLM request failed: {exc}"
+                        response = describe_llm_exception(exc)
+                        set_llm_connection_result(False, response)
                     _set_llm_output(
                         "run_model_command_llm_output",
                         response,
@@ -2828,7 +2883,7 @@ def render_run_model_page():
         st.write(f"**Last command:** {st.session_state.get('last_run_command', 'Not available yet')}")
         st.write(f"**Return code:** {st.session_state.get('last_run_code', 'N/A')}")
         st.write(f"**Log path:** {log_path if log_path else 'Not available yet'}")
-        log_tail = _safe_read_log_tail(log_path) if log_path else ""
+        log_tail = redact(_safe_read_log_tail(log_path)) if log_path else ""
         # The element that actually grew without bound: 200 lines of log
         # measured 4510px. Capped to a scrolling viewport; nothing is
         # truncated, and this stays the Logs tab — the command preview and
@@ -2844,9 +2899,14 @@ def render_run_model_page():
                 if require_llm_or_show_message("run_model_debug_llm_output"):
                     try:
                         with st.spinner("Generating LLM suggestion..."):
-                            response = run_llm_prompt(f"Explain this error summary and suggest next action: {error_summary}. Return suggestion only.")
+                            response = _request_guidance(
+                                "run_model_debug_llm_output", "explain_error",
+                                build_run_guidance_prompt("explain_error", error_summary),
+                            )
+                        set_llm_connection_result(True, "LLM request completed.")
                     except Exception as exc:
-                        response = f"LLM request failed: {exc}"
+                        response = describe_llm_exception(exc)
+                        set_llm_connection_result(False, response)
                     _set_llm_output(
                         "run_model_debug_llm_output",
                         response,
@@ -2857,9 +2917,14 @@ def render_run_model_page():
                 if require_llm_or_show_message("run_model_debug_llm_output"):
                     try:
                         with st.spinner("Generating LLM suggestion..."):
-                            response = run_llm_prompt(f"Suggest the next action after this BatteryML run: {error_summary}. Return suggestion only.")
+                            response = _request_guidance(
+                                "run_model_debug_llm_output", "next_action",
+                                build_run_guidance_prompt("next_action", error_summary),
+                            )
+                        set_llm_connection_result(True, "LLM request completed.")
                     except Exception as exc:
-                        response = f"LLM request failed: {exc}"
+                        response = describe_llm_exception(exc)
+                        set_llm_connection_result(False, response)
                     _set_llm_output(
                         "run_model_debug_llm_output",
                         response,
