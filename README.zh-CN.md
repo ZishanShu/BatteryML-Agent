@@ -888,9 +888,12 @@ SOH 检查在 **Command & Run** 标签页），Agent Workflow 输入 `Use Ridge 
 | **Device** | `cpu` 或 `cuda`。`cuda` 有问题时会显示警告（§13）。 |
 | **Seed** | 整数，默认 `0`。相同配置 + 种子 + 数据 → 相同结果。 |
 
-右侧的 **Selected config summary** 显示为你选定的配置文件：该数据集、任务和模型的
-**第一个已注册配置**。这里不能手动挑选（要用其他文件，请用 §10 或命令行）。
-**Workspace dir** 显示本次运行的写入位置。
+同一模型有多份配置时，默认显示第一个已注册文件。可用 **Protocol configuration** 手动选择。
+在 **Selected config summary** 核对实际路径，**Workspace dir** 显示本次运行的写入位置。
+
+如需[用 LLM 推荐配置并与默认值比较](docs/CONFIG_ADVISOR.md)，请展开 **Ask the LLM to choose a configuration**，
+选择方法、数据集或 XGBoost 参数，再选择目标并点击 **Get recommendation**。核对推荐的 YAML 后，可下载记录或确认采用。
+训练需要单独启动。复现 MATR 主测试集时请明确选择 `matr_1.yaml`。
 
 本仓库中可用的配置（示例）：
 

@@ -33,6 +33,7 @@ from batteryml_web.agent.config_explanation import (
     build_run_guidance_prompt,
 )
 from batteryml_web.agent.execution import build_run_command
+from batteryml_web.agent.recommendation_panel import render_advisor
 from batteryml_web.agent.executor import discover_artifacts
 from batteryml_web.agent.results import build_result_context
 from batteryml_web.ui.agent_workflow import (
@@ -768,6 +769,7 @@ PREPARE_BUSY_KEYS: tuple[str, ...] = (
 RUN_MODEL_BUSY_KEYS: tuple[str, ...] = (
     "run_batteryml_btn",
     "run_model_explain_config",
+    "advisor_request",
     "run_model_suggest_config",
     "run_model_explain_command",
     "run_model_explain_error",
@@ -1192,6 +1194,29 @@ def _run_home_experiment(
     return result, run_dir, run_dir, run_id
 
 
+def _queue_quick_config(outcome) -> None:
+    """Apply a validated upload before the Quick experience widgets are drawn."""
+    record = {"path": str(outcome.path), "task": outcome.task, "model_key": outcome.model_key,
+              "dataset": outcome.dataset}
+    st.session_state.setdefault("quick_uploaded_configs", []).append(record)
+    st.session_state["quick_pending_upload"] = record
+    st.session_state.pop("quick_upload_error", None)
+
+
+def _stage_advisor_config(raw: bytes, dataset: str, task: str) -> None:
+    """Only on approval. Use the same validation and storage as a manual upload."""
+    outcome = config_upload.stage_uploaded_config(
+        raw, "recommendation.yaml", managed_root=_data_action_root(), repo_root=REPO_ROOT,
+        allowed_datasets=[dataset], allowed_tasks=[task],
+    )
+    if not outcome.ok:
+        st.error("The proposal failed the upload checks. The current configuration is unchanged.")
+        return
+    _queue_quick_config(outcome)
+    st.session_state["quick_dataset_selector"] = outcome.dataset
+    set_current_step("home")
+
+
 def _quick_uploaded_configs() -> list[dict[str, Any]]:
     """Validated uploads of this session that are still where they were stored."""
     root = _data_action_root()
@@ -1466,13 +1491,7 @@ def _render_home_quickstart_panel(project_root: Path | None) -> None:
             allowed_tasks=task_options,
         )
         if outcome.ok:
-            record = {"path": str(outcome.path), "task": outcome.task, "model_key": outcome.model_key,
-                      "dataset": outcome.dataset}
-            st.session_state.setdefault("quick_uploaded_configs", []).append(record)
-            # Widgets above are already drawn: the selection is applied at the
-            # top of the next run, before they are instantiated.
-            st.session_state["quick_pending_upload"] = record
-            st.session_state.pop("quick_upload_error", None)
+            _queue_quick_config(outcome)
             st.rerun()
         else:
             st.session_state["quick_upload_error"] = list(outcome.errors)
@@ -2751,6 +2770,11 @@ def render_run_model_page():
         # Full width, under both columns: drawn inside the right column the
         # answer was squeezed into ~45% of the page (user request).
         render_run_model_llm_output_panel("run_model_config_llm_output", "Config guidance", "Config guidance", "Config assistant")
+        render_advisor(
+            st, root=REPO_ROOT, configs=configs, readiness=readiness,
+            dataset=ds, task=task_choice, config_path=config_path,
+            describe_error=describe_llm_exception, stage_for_review=_stage_advisor_config,
+        )
 
     with tabs[2]:
         # Run the same file shown in the configuration summary and sent for guidance.

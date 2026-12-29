@@ -1008,10 +1008,13 @@ If no dataset is listed yet, the page shows only
 | **Device** | `cpu` or `cuda`. A problem with `cuda` is shown as a warning (§13). |
 | **Seed** | An integer, default `0`. Same config + seed + data → same result. |
 
-The right-hand column, **Selected config summary**, shows the configuration
-file chosen for you: the **first registered configuration** for that dataset,
-task and model. It cannot be picked by hand here (use §10 or the command line
-for a different file). **Workspace dir** shows where the run will be written.
+When several files match, use **Protocol configuration** to pick one. The first
+registered configuration is the default. Check the exact path in **Selected
+config summary** and the output location under **Workspace dir**.
+
+For an optional [LLM configuration recommendation and comparison with defaults](docs/CONFIG_ADVISOR.md),
+open **Ask the LLM to choose a configuration**. Choose the scope and goal.
+Review the proposed YAML before accepting it. Training requires a separate action.
 
 Configurations available in this repository (examples):
 

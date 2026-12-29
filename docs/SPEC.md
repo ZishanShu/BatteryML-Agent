@@ -528,3 +528,7 @@ These requirements separate numerical reproduction, workflow observations and sc
 | NP-03b | Detect direct capacity inputs and test possible SOH proxies | `matr.py`, `soh.py` | PARTIAL — same-cycle proxies and scaler drift require review |
 | NP-04 | Exercise a second dataset and independent test cohort | `hust.py`, `public_matr.py` | PARTIAL — measured threshold events needed for HUST accuracy claims |
 | NP-05 | Compare fixed controls and quantify error concentration | `archive.py`, `lifetime.py` | PARTIAL — application-specific acceptance must be established independently |
+| NP-06 | Use optional LLM advice to select reviewed model, parameter or dataset presets | `batteryml_web/agent/config_advisor.py`, `recommendation_panel.py`, `batteryml_web/app.py` | PARTIAL — restricted to the MATR and HUST catalog. Verify new providers and datasets separately |
+| NP-07 | Compare frozen advice with the unchanged default and matched training-only CV | `advisor_trials.py`, `advisor_data.py`, `advisor_scoring.py`, `advisor_compare.py`, `advisor_soh.py` | PARTIAL — retrospective comparisons. Prospective independent data are needed for generalization claims |
+
+See [Configuration advisor](CONFIG_ADVISOR.md) for the optional UI, reproducible experiment and outcome definitions.
