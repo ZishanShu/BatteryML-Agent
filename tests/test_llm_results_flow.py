@@ -305,7 +305,10 @@ class TestC29C30Provenance(_ResultsHarness, unittest.TestCase):
         self.assertEqual(at.session_state["llm_status"], llm_state.LLM_STATUS_CONNECTED)
         at.run()
         self.assertFalse([w.value for w in at.warning if "The last request for this result failed" in w.value])
-        self.assertFalse(any("401" in t for t in self.texts(at)))
+        # Review Results also displays the temporary project path. Its random
+        # directory name can contain 401 even after the provider reconnected.
+        messages = [t.replace(str(self.tmp), "<test-root>") for t in self.texts(at)]
+        self.assertFalse(any("401" in t for t in messages))
         self.assertTrue(any("LLM assistant status: Connected" in c.value for c in at.caption))
         self.assertEqual(len(self.prompts), 1, "Connect must not resend the failed request")
 
