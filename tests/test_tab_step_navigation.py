@@ -143,12 +143,26 @@ class TestAppWiring(unittest.TestCase):
                 self.assertEqual(args, [page])
 
     def test_every_busy_key_is_a_real_button_and_the_run_buttons_are_listed(self) -> None:
-        source = APP.read_text(encoding="utf-8")
+        panels = ("recommendation_panel.py", "comparison_panel.py")
+        trees = [self.tree] + [
+            ast.parse((APP.parent / "agent" / path).read_text(encoding="utf-8"))
+            for path in panels
+        ]
+        button_keys = {
+            arg.value.value
+            for tree in trees
+            for call in ast.walk(tree)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+            and call.func.attr == "button"
+            for arg in call.keywords
+            if arg.arg == "key" and isinstance(arg.value, ast.Constant)
+        }
+        self.assertIn("comparison_run", self.assigned["RUN_MODEL_BUSY_KEYS"])
         for name, required in (("PREPARE_BUSY_KEYS", "prep_run"), ("RUN_MODEL_BUSY_KEYS", "run_batteryml_btn")):
             keys = self.assigned[name]
             self.assertIn(required, keys)
             for key in keys:
-                self.assertIn(f'key="{key}"', source, f"{name} lists {key!r}, which no widget uses")
+                self.assertIn(key, button_keys, f"{name} lists {key!r}, which no button uses")
 
     def test_run_model_builds_its_tabs_through_the_helper(self) -> None:
         self.assertEqual(len(self._calls("render_run_model_page", "render_page_tabs")), 1)

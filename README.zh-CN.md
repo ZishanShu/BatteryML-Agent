@@ -895,6 +895,16 @@ SOH 检查在 **Command & Run** 标签页），Agent Workflow 输入 `Use Ridge 
 选择方法、数据集或 XGBoost 参数，再选择目标并点击 **Get recommendation**。核对推荐的 YAML 后，可下载记录或确认采用。
 训练需要单独启动。复现 MATR 主测试集时请明确选择 `matr_1.yaml`。
 
+如需[一键对比三种配置](docs/CONFIG_ADVISOR.md#run-a-three-way-comparison)，先加载项目、预处理 MATR，在 **Settings** 连接 **LLM Assistant**。
+在 **Run Model → Configuration** 选择 **MATR → RUL prediction → xgb → matr_1.yaml → cpu**，设置 **Seed**。
+展开 **Compare default, LLM and Random Search**，核对候选参数后点击 **Run three-way comparison**。
+系统会重新向当前 LLM 请求一次推荐，自动训练并比较 BatteryML 默认配置、LLM 推荐和随机搜索结果。
+
+默认在 4 套 XGBoost 参数中随机抽取 3 套，用训练集五折交叉验证的 MAE 选优。把 **Random Search draws** 设为 1 可比较各选一套配置的结果。
+选择 **Method and configuration** 可将候选范围扩大到 9 套配置。三组共用 41 颗训练电芯、42 颗测试电芯，测试集只用于最终评价。
+结果自动保存在当前项目的 `config_comparisons/` 下，也可点击 **Download comparison ZIP** 下载推荐理由、参数、逐电芯预测和指标。
+运行期间请保持页面打开。种子控制抽样、折分及模型中的随机过程，LLM 重复回答可能不同。
+
 本仓库中可用的配置（示例）：
 
 | 数据集 · 任务 | 模型 |

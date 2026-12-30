@@ -14,36 +14,11 @@ from sklearn.pipeline import make_pipeline
 
 from batteryml.data.databundle import DataBundle
 from batteryml.models.rul_predictors.xgb import XGBoostRULPredictor
+from batteryml_web.core.lifetime_scoring import scores
 
 from .archive import ridge
 
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def scores(y, p):
-    t = np.asarray(y, dtype=float)
-    p = np.asarray(p, dtype=float)
-    if (
-        t.ndim != 1
-        or not t.size
-        or t.shape != p.shape
-        or not np.isfinite([t, p]).all()
-        or np.any(t <= 0)
-    ):
-        raise ValueError(
-            "Expected finite aligned predictions and strictly positive targets"
-        )
-    e = np.abs(p - t)
-    return {
-        "n": len(t),
-        "mae_cycles": float(e.mean()),
-        "rmse_cycles": float(np.sqrt((e**2).mean())),
-        "mape_pct": float((e / t).mean() * 100),
-        "median_abs_cycles": float(np.median(e)),
-        "max_abs_cycles": float(np.max(e)),
-        "within_15pct": int((e <= t * 0.15).sum()),
-        "acc15_pct": float((e <= t * 0.15).mean() * 100),
-    }
 
 
 def refit(x, y, xt, yt):

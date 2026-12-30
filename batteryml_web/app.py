@@ -33,6 +33,7 @@ from batteryml_web.agent.config_explanation import (
     build_run_guidance_prompt,
 )
 from batteryml_web.agent.execution import build_run_command
+from batteryml_web.agent.comparison_panel import render_comparison
 from batteryml_web.agent.recommendation_panel import render_advisor
 from batteryml_web.agent.executor import discover_artifacts
 from batteryml_web.agent.results import build_result_context
@@ -770,6 +771,7 @@ RUN_MODEL_BUSY_KEYS: tuple[str, ...] = (
     "run_batteryml_btn",
     "run_model_explain_config",
     "advisor_request",
+    "comparison_run",
     "run_model_suggest_config",
     "run_model_explain_command",
     "run_model_explain_error",
@@ -2774,6 +2776,10 @@ def render_run_model_page():
             st, root=REPO_ROOT, configs=configs, readiness=readiness,
             dataset=ds, task=task_choice, config_path=config_path,
             describe_error=describe_llm_exception, stage_for_review=_stage_advisor_config,
+        )
+        render_comparison(
+            st, root=REPO_ROOT, project=_project_root(), dataset=ds, task=task_choice,
+            config_path=config_path, device=device, seed=int(seed), ready=info["ready"],
         )
 
     with tabs[2]:

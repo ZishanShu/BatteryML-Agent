@@ -5,13 +5,9 @@ import json
 from pathlib import Path
 
 import numpy as np
-import torch
-from sklearn.model_selection import KFold
 
-from batteryml import DataBundle, ZScoreDataTransformation
-from batteryml.builders import MODELS
-
-from .lifetime import scores
+from batteryml_web.core.lifetime_scoring import cross_validate, scores
+from batteryml_web.core.lifetime_scoring import fit as _fit
 
 _ALLOWED = {
     "XGBoostRULPredictor": {"n_estimators", "max_depth", "learning_rate", "reg_lambda"},
@@ -41,36 +37,6 @@ def _cohort(features, labels, ids):
             "Expected one finite feature row and positive lifetime per cell ID"
         )
     return x, y, cells
-
-
-def _fit(spec, x, y, test_x):
-    """Receive training labels only. Refit every transform on the current fold."""
-    params = dict(spec)
-    name = params["name"]
-    if name in ("XGBoostRULPredictor", "PCRRULPredictor"):
-        params["random_state"] = 0
-    if name == "XGBoostRULPredictor":
-        params["n_jobs"] = 1
-    label_scale = ZScoreDataTransformation()
-    data = DataBundle(
-        torch.as_tensor(x, dtype=torch.float32),
-        torch.as_tensor(y, dtype=torch.float32).log(),
-        torch.as_tensor(test_x, dtype=torch.float32),
-        torch.zeros(len(test_x)),
-        feature_transformation=ZScoreDataTransformation(),
-        label_transformation=label_scale,
-    )
-    model = MODELS.build(params)
-    model.fit(data)
-    pred = model.predict(data).detach().double()
-    cycles = label_scale.inverse_transform(pred).exp().cpu().numpy()
-    if (
-        cycles.shape != (len(test_x),)
-        or not np.isfinite(cycles).all()
-        or (cycles <= 0).any()
-    ):
-        raise ValueError(f"Invalid predicted lifetime from {name}")
-    return cycles
 
 
 def _write(path, columns):
@@ -123,14 +89,7 @@ def score(X_train, y_train, train_ids, tests, candidates, out):
         flags.extend(mask)
     if len(set(ids + names)) != len(ids) + len(names):
         raise ValueError("Duplicate or overlapping cell IDs")
-    folds = list(KFold(n_splits=5, shuffle=True, random_state=0).split(x))
-    fold_id = np.empty(len(y), dtype=int)
-    oof = {key: np.empty(len(y)) for key in candidates}
-    for i, (fit, valid) in enumerate(folds):
-        fold_id[valid] = i
-        for key, spec in candidates.items():
-            oof[key][valid] = _fit(spec, x[fit], y[fit], x[valid])
-    cv_mae = {key: scores(y, p)["mae_cycles"] for key, p in oof.items()}
+    fold_id, oof, cv_mae = cross_validate(candidates, x, y, seed=0)
     winner = min(cv_mae, key=cv_mae.get)
     test_x = np.concatenate(xs)
     test_y = np.concatenate(ys)

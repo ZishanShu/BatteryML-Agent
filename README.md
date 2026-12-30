@@ -1016,6 +1016,13 @@ For an optional [LLM configuration recommendation and comparison with defaults](
 open **Ask the LLM to choose a configuration**. Choose the scope and goal.
 Review the proposed YAML before accepting it. Training requires a separate action.
 
+For an automatic [three-way comparison](docs/CONFIG_ADVISOR.md#run-a-three-way-comparison),
+load a project, prepare MATR and connect **LLM Assistant**. Choose **MATR → RUL prediction → xgb → matr_1.yaml → cpu**.
+Set **Seed**, expand **Compare default, LLM and Random Search**, review the candidate
+menu and click **Run three-way comparison**. This requests fresh advice and trains
+the three selections. The project keeps a new archive under `config_comparisons/`
+with the rationale, parameters, training folds, per-cell predictions and metrics.
+
 Configurations available in this repository (examples):
 
 | Dataset · task | Models |

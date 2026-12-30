@@ -27,6 +27,43 @@ The menu for MATR lifetime always refers to its primary split. The goals are low
 
 For MATR the other choices are Ridge with default penalty or alpha 10, PLSR with 9 or 3 components (scale disabled), and PCR with 12 components. The [catalog](../batteryml_web/agent/config_advisor.py) owns these parameters. The advisor cannot write arbitrary model code or provide a data path, executable command or unbounded hyperparameters.
 
+## Run a three-way comparison
+
+**Prerequisites.** Load a project, connect an OpenAI-compatible model in **Settings → LLM Assistant**, and prepare MATR using BatteryML. Use only trusted, locally preprocessed files under `data/processed/MATR`. BatteryML reads Python pickles. An untrusted pickle can execute code.
+
+1. Open **Run Model → Configuration**. Select **MATR → RUL prediction → xgb → matr_1.yaml** and **cpu**. Set **Seed** to a fixed integer such as 0. The primary split has 41 training and 42 test cells. The task is total cycle life using early features through source cycle 100.
+2. Expand **Compare default, LLM and Random Search**. Check the model name and candidate table. Choose **XGBoost parameters** to isolate hyperparameter selection or **Method and configuration** to allow Ridge, PLSR and PCR too. The unchanged XGBoost preset is the baseline in both cases.
+3. Set **Random Search draws** before running. The default is 3. Set it to **1** for a single random pick against a single LLM choice. Higher budgets give Random Search more candidates and training feedback. With the full menu, the search covers every preset.
+4. Click **Run three-way comparison** once. This authorizes local training from the displayed menu. Stay on the page until the table appears. Click **Download comparison ZIP** to copy the results. The standalone **Get recommendation** action still gives advice only.
+
+### How the comparison works
+
+The app reads the trusted primary cells once. It verifies the reference YAML, cell identities, split sizes, disjoint sets and early-cycle inputs. The feature extractor sees only the first 99 retained records after preprocessing drops source cycle 1. The native label annotator uses the full trajectory separately. No cell data or model scores enter the LLM prompt.
+
+The button always makes a fresh request to the current session's LLM with the accuracy goal. The response must contain a catalog ID and a rationale. An invalid response stops the trial and leaves a failure record. No preset is silently substituted. The app records one run per click and never updates the original YAML or launches the ordinary Command & Run path.
+
+Random Search samples without replacement from the same menu, including the default. All candidates use identical shuffled five-fold partitions of the **training cells**. Feature and log-lifetime scaling are fitted afresh on each training fold. Only drawn candidates are eligible to win Random Search. Lowest pooled out-of-fold MAE wins, with ties going to the first draw. The app saves the selections before predicting on test cells. The default and LLM cross-validation scores are diagnostic only. Identical selections share one final fit and have identical predictions.
+
+The seed controls the draws, folds and randomized estimators. XGBoost uses one CPU thread. The remote LLM can give a different answer on another call. Keep the original recommendation record and version details. A single split and seed cannot establish that a selection method generalizes. Avoid choosing a seed or menu based on test performance.
+
+### What gets saved
+
+Each click that passes preflight creates `<project>/config_comparisons/matr_<UTC>_<id>/`. Successful runs contain a ZIP and its unpacked files. The ZIP contains only files for this comparison. Review the model's rationale before sharing it. An assistant's claim about expected accuracy is a hypothesis.
+
+| File | Contents |
+| --- | --- |
+| `plan.json`, `split.json` | Task, seed, versions, ordered menu, draws, cell IDs, padding counts and input fingerprints |
+| `recommendation.json` | Prompt, redacted response, requested and reported model, temperature, timestamps, choice and reason |
+| `selection.json`, `folds.csv` | Draws, training MAEs, selected IDs, exact fit arguments including RNG and thread settings, out-of-fold predictions |
+| `default.yaml`, `llm.yaml`, `random_search.yaml` | Presets for the three arms. For replay also apply the runtime arguments in `selection.json`. |
+| `fitted_parameters.json` | Fitted estimator settings, including resolved XGBoost defaults and boosting rounds |
+| `predictions.csv`, `metrics.csv`, `comparison.json` | Aligned per-cell labels, padding flags and predictions, metrics by arm, plus scores limited to observed crossings |
+| `sha256.json` | Checksums of the other ZIP members |
+
+The primary score is test MAE in cycles. Negative Δ MAE indicates an improvement over the default. RMSE uses cycles, MAPE and Acc@15 use percentages, and R² is undefined for a constant target. Check padding counts before interpreting scores. For cells without a measured 80% crossing, BatteryML substitutes the cycle after the last recorded one. The observed-only analysis uses the same trained models. It cannot eliminate the impact of padded training labels.
+
+A failed run may contain `failure.json` and partial records. Check the stage before repeating the trial. For validation failures, inspect the original files, registered presets and installed packages. For a rejected selection, inspect `recommendation.json` if present. Keep failures when assessing recommendation reliability.
+
 ## Reproduce the comparison
 
 The three stages below keep model recommendations separate from test evaluation. Run at the project root with the [validation dependencies](PROTOCOL_VALIDATION.md). Use new output folders under `runs/` or outside the checkout. Keep responses and data private.

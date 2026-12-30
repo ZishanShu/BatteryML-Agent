@@ -530,5 +530,6 @@ These requirements separate numerical reproduction, workflow observations and sc
 | NP-05 | Compare fixed controls and quantify error concentration | `archive.py`, `lifetime.py` | PARTIAL — application-specific acceptance must be established independently |
 | NP-06 | Use optional LLM advice to select reviewed model, parameter or dataset presets | `batteryml_web/agent/config_advisor.py`, `recommendation_panel.py`, `batteryml_web/app.py` | PARTIAL — restricted to the MATR and HUST catalog. Verify new providers and datasets separately |
 | NP-07 | Compare frozen advice with the unchanged default and matched training-only CV | `advisor_trials.py`, `advisor_data.py`, `advisor_scoring.py`, `advisor_compare.py`, `advisor_soh.py` | PARTIAL — retrospective comparisons. Prospective independent data are needed for generalization claims |
+| NP-08 | Approve a finite catalog once, then compare a fresh session LLM choice with BatteryML and seeded Random Search on the same cells | `batteryml_web/agent/comparison_panel.py`, `config_comparison.py`, `batteryml_web/core/comparison_data.py`, `lifetime_scoring.py` | IMPLEMENTED-STATIC — CPU, MATR primary lifetime only. Validate the local processed files and connected provider for each deployment. |
 
 See [Configuration advisor](CONFIG_ADVISOR.md) for the optional UI, reproducible experiment and outcome definitions.
