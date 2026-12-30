@@ -24,6 +24,8 @@ _MODES = {"xgb": "XGBoost parameters", "method": "Method and configuration"}
 _ARMS = {"default": "BatteryML default", "llm": "LLM", "random_search": "Random Search"}
 _RESULT = "run_comparison_result"
 _PREVIEW = "comparison_preview"
+_PAPER_RESULT = "paper_suite_result"
+_PAPER_PREVIEW = "paper_suite_preview"
 
 
 _METRICS = {
@@ -41,12 +43,15 @@ def _estimate(stats: dict, digits: int = 2) -> str:
     """Do not imply zero variability for one observation or undefined R²."""
     if stats["mean"] is None:
         return "—"
-    text = f"{stats['mean']:.{digits}f}"
-    sd = stats["std"]
-    if sd is not None:
-        # Preserve the distinction between small variation and identical fits.
-        fmt = ".2g" if sd and round(sd, digits) == 0 else f".{digits}f"
-        text += f" ± {sd:{fmt}}"
+
+    def number(value):
+        # Preserve small paired differences and distinguish tiny SDs from zero.
+        fmt = ".2g" if value and round(value, digits) == 0 else f".{digits}f"
+        return format(value, fmt)
+
+    text = number(stats["mean"])
+    if stats["std"] is not None:
+        text += f" ± {number(stats['std'])}"
     return text
 
 
@@ -157,6 +162,173 @@ def _show_results(st: Any, result: dict) -> None:
     )
 
 
+def _preset_table(st: Any, choices: dict) -> None:
+    st.dataframe(
+        [
+            {
+                "Preset": name,
+                "Parameters": ", ".join(
+                    f"{k}={v}" for k, v in item["model_spec"].items() if k != "name"
+                )
+                or "Library defaults",
+            }
+            for name, item in choices.items()
+        ],
+        hide_index=True,
+        use_container_width=True,
+    )
+
+
+def _context(project: Path | None, *settings: Any) -> str:
+    snapshot = [str(project), llm_settings_fingerprint(), *settings]
+    return hashlib.sha256(json.dumps(snapshot).encode()).hexdigest()
+
+
+def _paper_results(st: Any, result: dict) -> None:
+    report = result["report"]
+    st.markdown("**Test MAE by search space and shortlist policy**")
+    rows = []
+    for mode, scope in (("xgb", "XGBoost"), ("method", "Cross-model")):
+        for policy in ("fixed", "refresh"):
+            case = report["cases"][f"{mode}_{policy}"]
+            paired = case["paired"]["llm_minus_random_search"]
+            rows.append(
+                {
+                    "Search space": scope,
+                    "Shortlists": "Fixed" if policy == "fixed" else "Per seed",
+                    **{
+                        label: _estimate(case["summary"][arm]["mae_cycles"])
+                        for arm, label in _ARMS.items()
+                    },
+                    "LLM − random": _estimate(paired),
+                    "W / T / L": " / ".join(
+                        str(paired[key]) for key in ("wins", "ties", "losses")
+                    ),
+                }
+            )
+    st.dataframe(rows, hide_index=True, use_container_width=True)
+    st.caption(
+        "Cycles, mean ± sample SD over ten seeds. Negative differences favor the LLM. "
+        "W / T / L counts LLM wins, ties and losses against Random Search by seed."
+    )
+    st.caption(
+        "All four comparisons reuse the same 42 test cells. "
+        f"{report['cases']['xgb_fixed']['padded_test_labels']} use a fallback lifetime. "
+        "The SD measures variation across runs on this split."
+    )
+    st.image(result["figure_png"], use_container_width=True)
+    st.caption(
+        "Each dot represents a seed, in order from 0 to 9. Diamonds and error bars show "
+        "the mean and one sample SD. Matching winners share predictions."
+    )
+    st.image(result["selection_png"], use_container_width=True)
+    st.caption(
+        "Each column counts uses across ten seeds. Reusing a fixed shortlist "
+        "counts once per seed, even though the LLM was queried only once."
+    )
+    st.text(f"Requested model · {report['model']}")
+    if report.get("returned_model"):
+        st.text(f"Reported model · {report['returned_model']}")
+    workbook, archive = st.columns(2)
+    workbook.download_button(
+        "Download tables (Excel)",
+        data=result["workbook"],
+        file_name="paper_tables.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key="paper_suite_workbook",
+    )
+    archive.download_button(
+        "Download paper suite ZIP",
+        data=result["archive"],
+        file_name=Path(result["directory"]).name + ".zip",
+        mime="application/zip",
+        key="paper_suite_download",
+    )
+    st.caption(
+        "Tables, figures and run records · review model responses before sharing"
+    )
+    st.text(result["directory"])
+
+
+def _paper_suite(
+    st: Any,
+    root: Path,
+    project: Path | None,
+    menus: dict,
+    blocked: bool,
+) -> None:
+    """Keep the paper design independent of the configurable comparison below."""
+    previous = st.session_state.pop(_PAPER_PREVIEW, None)
+    st.markdown(
+        "**Full paper suite · 10 seeds × 2 shortlist policies × 2 search spaces**"
+    )
+    if {k: len(v) for k, v in menus.items()} != {"xgb": 4, "method": 9}:
+        st.session_state.pop(_PAPER_RESULT, None)
+        st.warning(
+            "Restore the MATR presets for the full suite. It requires four XGBoost "
+            "choices and nine cross-model choices."
+        )
+        return
+    st.caption(
+        "Seeds 0–9 · 120 results · 22 LLM requests. The suite runs XGBoost and "
+        "cross-model searches with fixed shortlists and with both shortlists refreshed "
+        "per seed. Single comparison controls do not affect the suite."
+    )
+    st.caption(
+        "The LLM and Random Search each propose three distinct presets. "
+        "Both minimize MAE across the same five training folds. Only task and preset "
+        "metadata go to the LLM. The ZIP includes tables, figures and run records."
+    )
+    with st.popover("Inspect both search spaces"):
+        for mode, choices in menus.items():
+            st.markdown(f"**{_MODES[mode]} · {len(choices)} presets**")
+            _preset_table(st, choices)
+    context = _context(project, menus)
+    if blocked or previous != context:
+        st.session_state.pop(_PAPER_RESULT, None)
+    if not blocked:
+        st.session_state[_PAPER_PREVIEW] = context
+    if (
+        st.button(
+            "Run full paper suite",
+            type=PRIMARY_ROLE,
+            key="paper_suite_run",
+            disabled=blocked,
+        )
+        and not blocked
+    ):
+        st.session_state.pop(_PAPER_RESULT, None)
+        if previous != context:
+            st.warning(
+                "The settings changed. Check both search spaces and the LLM, then run again."
+            )
+            return
+        from batteryml_web.agent.config_comparison import ComparisonError
+        from batteryml_web.agent.paper_suite import run_paper_suite
+
+        progress = st.empty()
+        try:
+            with st.spinner(
+                "Running all four comparisons and preparing tables and figures…"
+            ):
+                result = run_paper_suite(
+                    root=root,
+                    project=project,
+                    credentials=llm_credentials(),
+                    preview=menus,
+                    progress=progress.text,
+                )
+        except ComparisonError as exc:
+            st.error(str(exc))
+            return
+        finally:
+            progress.empty()
+        set_llm_connection_result(True, "LLM requests completed.")
+        st.session_state[_PAPER_RESULT] = result
+    if _PAPER_RESULT in st.session_state:
+        _paper_results(st, st.session_state[_PAPER_RESULT])
+
+
 def render_comparison(
     st: Any,
     *,
@@ -180,6 +352,8 @@ def render_comparison(
             or device != "cpu"
         ):
             st.session_state.pop(_RESULT, None)
+            st.session_state.pop(_PAPER_RESULT, None)
+            st.session_state.pop(_PAPER_PREVIEW, None)
             st.caption(
                 "Choose MATR → RUL prediction → xgb → matr_1.yaml and CPU "
                 "to compare on the same primary test cells."
@@ -190,6 +364,33 @@ def render_comparison(
             "MATR total cycle life · 41 training cells · 42 fixed test cells · CPU. "
             "The baseline uses BatteryML's default XGBoost configuration."
         )
+        settings = llm_settings_summary()
+        issues = []
+        if not project or not project.is_dir():
+            issues.append("Create or load a project on Home.")
+        if not ready:
+            issues.append("Prepare MATR in Prepare Data.")
+        if not settings["configured"]:
+            issues.append("Connect an LLM in Settings.")
+        else:
+            st.text(f"LLM Assistant · {settings['model']}")
+        if issues:
+            st.info(" ".join(issues))
+        else:
+            st.caption(
+                "Each Run button authorizes training from its listed presets "
+                "and saving a new comparison in this project."
+            )
+        menus = {}
+        for scope in _MODES:
+            try:
+                menus[scope] = catalog(root, dataset, task, scope)
+            except (OSError, ValueError, yaml.YAMLError):
+                # A missing method preset need not block an XGBoost-only comparison.
+                continue
+        _paper_suite(st, root, project, menus, bool(issues))
+        st.divider()
+        st.markdown("**Single comparison · custom settings**")
         left, middle, right = st.columns([1.5, 1, 1])
         mode = left.selectbox(
             "Comparison scope",
@@ -197,9 +398,8 @@ def render_comparison(
             format_func=_MODES.get,
             key="comparison_mode",
         )
-        try:
-            choices = catalog(root, dataset, task, mode)
-        except (OSError, ValueError, yaml.YAMLError):
+        choices = menus.get(mode)
+        if not choices:
             st.session_state.pop(_RESULT, None)
             st.warning(
                 "Check the registered MATR presets. The comparison menu is unavailable."
@@ -230,9 +430,6 @@ def render_comparison(
             value=False,
             key="comparison_refresh",
         )
-        settings = llm_settings_summary()
-        if settings["configured"]:
-            st.text(f"LLM Assistant · {settings['model']}")
         start = f"Seeds {seed}–{seeds[-1]}" if count > 1 else f"Seed {seed}"
         if count == 1:
             st.caption(
@@ -263,53 +460,14 @@ def render_comparison(
                 f"The two lists must share at least {overlap} of {budget} candidates. "
                 "The same winning preset gives identical predictions."
             )
-        st.dataframe(
-            [
-                {
-                    "Preset": name,
-                    "Parameters": ", ".join(
-                        f"{k}={v}" for k, v in item["model_spec"].items() if k != "name"
-                    )
-                    or "Library defaults",
-                }
-                for name, item in choices.items()
-            ],
-            hide_index=True,
-            use_container_width=True,
-        )
-        issues = []
-        if not project or not project.is_dir():
-            issues.append("Create or load a project on Home.")
-        if not ready:
-            issues.append("Prepare MATR in Prepare Data.")
-        if not settings["configured"]:
-            issues.append("Connect an LLM in Settings.")
+        _preset_table(st, choices)
         if not 0 <= seed <= seeds[-1] <= 2**31 - 1:
             issues.append(
                 "Choose a starting seed and count that keep every seed between 0 and 2147483647."
             )
-        if issues:
-            st.info(" ".join(issues))
-        else:
-            st.caption(
-                "By clicking Run you authorize training from the displayed presets only "
-                "and saving a new comparison in this project."
-            )
-        # Check the previous preview before accepting a click. In particular, a
-        # YAML change between renders must not authorize a different menu.
-        context = hashlib.sha256(
-            json.dumps(
-                [
-                    str(project),
-                    seeds,
-                    mode,
-                    budget,
-                    refresh,
-                    llm_settings_fingerprint(),
-                    choices,
-                ]
-            ).encode()
-        ).hexdigest()
+            st.info(issues[-1])
+        # A YAML change between renders must not authorize a different menu.
+        context = _context(project, seeds, mode, budget, refresh, choices)
         if previous != context or issues:
             st.session_state.pop(_RESULT, None)
         if not issues:

@@ -1031,6 +1031,14 @@ Keep the page open. **Download comparison ZIP** includes means, sample standard
 deviations, paired MAE differences, rationales, settings and per-cell predictions.
 Each click saves a separate run under the project's `config_comparisons/`.
 
+For the [complete paper experiment](docs/CONFIG_ADVISOR.md#run-the-full-paper-suite),
+click **Run full paper suite** in the same panel. It uses the current **LLM Assistant**
+for 22 requests. Seeds 0–9 cover fixed and refreshed shortlists in both search
+spaces. LLM and Random Search each propose three presets and share the five
+training folds. Download the editable Excel tables or the ZIP with LaTeX tables,
+two figures (SVG, PDF, 600 dpi PNG), captions, source data and all 120 strategy
+records. The custom controls apply only to **Run three-way comparison**.
+
 Configurations available in this repository (examples):
 
 | Dataset · task | Models |

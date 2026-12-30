@@ -772,6 +772,7 @@ RUN_MODEL_BUSY_KEYS: tuple[str, ...] = (
     "run_model_explain_config",
     "advisor_request",
     "comparison_run",
+    "paper_suite_run",
     "run_model_suggest_config",
     "run_model_explain_command",
     "run_model_explain_error",

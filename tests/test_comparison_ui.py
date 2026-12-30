@@ -1,9 +1,10 @@
 """Exercise the matched-budget Streamlit controls with no network."""
 
+import io
 import unittest
 from unittest.mock import patch
 
-from batteryml_web.agent import config_comparison
+from batteryml_web.agent import config_advisor, config_comparison
 from tests.test_quick_experience_fixes import REPO_ROOT, AppTest, _RunModelHarness
 
 PRESET = REPO_ROOT / "configs/baselines/sklearn/xgb/matr_1.yaml"
@@ -23,12 +24,14 @@ class TestComparisonPanel(_RunModelHarness, unittest.TestCase):
         self.select(page, "run_model_select", "xgb")
         self.select(page, "run_config_select", PRESET)
         self.assertTrue(page.button(key="comparison_run").disabled)
+        self.assertTrue(page.button(key="paper_suite_run").disabled)
         page.session_state["llm_base_url"] = "https://example.invalid/v1"
         page.session_state["llm_api_key"] = "synthetic-test-key"
         page.session_state["llm_model"] = "synthetic"
         page.run()
         self.assertHealthy(page)
         self.assertFalse(page.button(key="comparison_run").disabled)
+        self.assertFalse(page.button(key="paper_suite_run").disabled)
         self.run_comparison.assert_not_called()
         self.post.assert_not_called()
 
@@ -247,3 +250,133 @@ class TestComparisonPanel(_RunModelHarness, unittest.TestCase):
         self.assertEqual(self.run_comparison.call_args.kwargs["seeds"][-1], 2**31 - 1)
         page.number_input(key="run_seed_input").set_value(123).run()
         self.assert_cleared()
+
+    def synthetic_suite(self, *, root, project, credentials, preview, progress):
+        from PIL import Image
+
+        png = io.BytesIO()
+        Image.new("RGB", (8, 8), "white").save(png, format="PNG")
+        seeds = list(range(10))
+        cases = {}
+        for mode in ("xgb", "method"):
+            for policy in ("fixed", "refresh"):
+                cases[f"{mode}_{policy}"] = self.synthetic(
+                    seeds=seeds,
+                    budget=3,
+                    preview=preview[mode],
+                    refresh=policy == "refresh",
+                    progress=progress,
+                )["report"]
+        return {
+            "directory": str(project / "config_comparisons" / "paper"),
+            "archive": b"synthetic suite archive",
+            "figure_png": png.getvalue(),
+            "selection_png": png.getvalue(),
+            "workbook": b"test workbook",
+            "report": {
+                "model": credentials["model"],
+                "returned_model": "synthetic-version",
+                "cases": cases,
+                "seeds": seeds,
+            },
+        }
+
+    def click_suite(self):
+        self.page.button(key="paper_suite_run").click().run()
+        self.assertHealthy(self.page)
+        self.run_comparison.assert_not_called()
+        self.post.assert_not_called()
+        self.assertFalse(self.calls)
+
+    def assert_suite_cleared(self):
+        self.assertNotIn("paper_suite_result", self.page.session_state)
+        self.assertNotIn(
+            "paper_suite_download", [d.key for d in self.page.get("download_button")]
+        )
+
+    @patch("batteryml_web.agent.paper_suite.run_paper_suite")
+    def test_suite_runs_once_with_shared_llm_and_independent_design(self, suite):
+        suite.side_effect = self.synthetic_suite
+        page = self.page
+        page.number_input(key="run_seed_input").set_value(37)
+        page.number_input(key="comparison_count").set_value(1)
+        page.number_input(key="comparison_budget").set_value(2).run()
+        self.assertTrue(any("22 LLM requests" in t.value for t in page.caption))
+        before = self.command(page)
+        suite.assert_not_called()
+        self.click_suite()
+        args = suite.call_args.kwargs
+        self.assertEqual(args["project"], self.project)
+        self.assertEqual(args["root"], REPO_ROOT)
+        self.assertEqual(
+            {mode: len(menu) for mode, menu in args["preview"].items()},
+            {"xgb": 4, "method": 9},
+        )
+        self.assertEqual(
+            args["credentials"],
+            {
+                "base_url": "https://example.invalid/v1",
+                "api_key": "synthetic-test-key",
+                "model": "synthetic",
+            },
+        )
+        self.assertEqual(self.command(page), before)
+        page.checkbox(key="comparison_refresh").check().run()
+        self.assertHealthy(page)
+        table = next(t.value for t in page.dataframe if "Shortlists" in t.value)
+        self.assertEqual(list(table["Shortlists"]), ["Fixed", "Per seed"] * 2)
+        self.assertEqual(list(table["LLM"]), ["2.00 ± 0.00"] * 4)
+        self.assertEqual(list(table["W / T / L"]), ["0 / 10 / 0"] * 4)
+        self.assertEqual(list(table["LLM − random"]), ["0.00 ± 0.00"] * 4)
+        self.assertEqual(
+            {"paper_suite_download", "paper_suite_workbook"},
+            {
+                d.key
+                for d in page.get("download_button")
+                if d.key.startswith("paper_suite_")
+            },
+        )
+        self.assertNotIn(
+            "synthetic-test-key", repr(page.session_state["paper_suite_result"])
+        )
+        page.session_state["llm_model"] = "different-model"
+        page.run()
+        self.assert_suite_cleared()
+        suite.assert_called_once()
+
+    @patch("batteryml_web.agent.paper_suite.run_paper_suite")
+    def test_suite_rejects_stale_settings_and_clears_results_after_failure(self, suite):
+        page = self.page
+        page.session_state["paper_suite_preview"] = "prior-menu"
+        self.click_suite()
+        suite.assert_not_called()
+        self.assert_suite_cleared()
+        self.assertTrue(any("settings changed" in m.value for m in page.warning))
+        suite.side_effect = self.synthetic_suite
+        self.click_suite()
+        self.assertIn("paper_suite_result", page.session_state)
+        suite.side_effect = config_comparison.ComparisonError("Synthetic suite failure")
+        self.click_suite()
+        self.assert_suite_cleared()
+        self.assertIn("Synthetic suite failure", [e.value for e in page.error])
+        page.session_state["project_root"] = None
+        page.run()
+        self.assertTrue(page.button(key="paper_suite_run").disabled)
+        self.assertEqual(suite.call_count, 2)
+
+    def test_incomplete_paper_menu_preserves_single_comparison(self):
+        def missing_pcr(root, dataset, task, mode):
+            menu = config_advisor.catalog(root, dataset, task, mode)
+            menu.pop("pcr_default", None)
+            return menu
+
+        with patch(
+            "batteryml_web.agent.comparison_panel.catalog", side_effect=missing_pcr
+        ):
+            self.page.run()
+            self.assertHealthy(self.page)
+            self.assertNotIn("paper_suite_run", [b.key for b in self.page.button])
+            self.assertNotIn("paper_suite_preview", self.page.session_state)
+            self.assert_suite_cleared()
+            self.click()
+            self.run_comparison.assert_called_once()

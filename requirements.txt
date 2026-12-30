@@ -29,8 +29,7 @@ xgboost
 addict
 pyyaml
 h5py
-openpyxl       # not imported directly; pandas needs it to read the .xlsx files
-               # accepted by batteryml_web/core/dataset_inspector.py
+openpyxl       # spreadsheet imports and editable paper tables
 requests
 tqdm
 

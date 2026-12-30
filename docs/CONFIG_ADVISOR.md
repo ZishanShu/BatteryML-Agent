@@ -27,6 +27,67 @@ The menu for MATR lifetime always refers to its primary split. The goals are low
 
 For MATR the other choices are Ridge with default penalty or alpha 10, PLSR with 9 or 3 components (scale disabled), and PCR with 12 components. The [catalog](../batteryml_web/agent/config_advisor.py) owns these parameters. The advisor cannot write arbitrary model code or provide a data path, executable command or unbounded hyperparameters.
 
+## Run the full paper suite
+
+Load a project, prepare MATR and connect your model in **Settings → LLM Assistant**.
+Open **Run Model → Configuration**, select **MATR → RUL prediction → xgb → matr_1.yaml → cpu**,
+then expand **Compare default, LLM and Random Search**. Check the active model and
+**Inspect both search spaces**. Click **Run full paper suite** once. Keep the page
+open until the results appear. The controls under **Single comparison** apply only
+to the separate custom run.
+
+| Case | Presets to choose from | Candidate lists | Requests |
+| --- | --- | --- | ---: |
+| `xgb_fixed` | 4 XGBoost | Reused for seeds 0–9 | 1 |
+| `xgb_refresh` | 4 XGBoost | New lists per seed | 10 |
+| `method_fixed` | 9 across XGBoost, Ridge, PLSR and PCR | Reused for seeds 0–9 | 1 |
+| `method_refresh` | The same 9 | New lists per seed | 10 |
+
+A complete run makes **22 requests** to the current session's model. Provider charges
+can apply. Each request asks for three distinct IDs and reasons. The random search
+samples three different IDs uniformly without replacement. Each fixed random
+shortlist uses seed 0, so it matches the random draw for seed 0 in the refreshed
+case. Fixed and refreshed LLM requests are separate and may give identical replies.
+Training seeds do not set the provider's sampling seed. Check both the requested
+model and the model reported by the endpoint.
+
+The app validates all replies before training. Each seed uses one set of five
+training folds across all four cases. Each strategy picks the lowest pooled
+out-of-fold MAE from its own shortlist. The BatteryML default remains fixed.
+A preset appearing more than once within a seed shares the same validation fits
+and final predictions. The app records all 40 sets of selections before evaluating
+the 42 held-out cells. The 120 strategy results share a test set. Use the ten
+paired differences within each case to describe variability across seeds.
+The design gives no independent test population for each seed.
+
+### Paper files
+
+**Download tables (Excel)** saves the workbook directly. **Download paper suite ZIP**
+includes the full record also saved at
+`<project>/config_comparisons/matr_paper_<UTC>_<id>/paper_suite.zip`.
+
+| File or directory | What to use it for |
+| --- | --- |
+| `tables/paper_tables.xlsx` | Two editable tables and eight sheets of source data |
+| `tables/table_1.*`, `tables/table_2.*` | Paired MAE differences and wins, ties and losses, then MAE, RMSE, MAPE, R² and Acc@15 by strategy. CSV and LaTeX fragments. Load `graphicx` before including the TeX files. |
+| `figures/figure_1.*` | Test MAE and paired LLM minus random MAE for all ten seeds, with mean and sample SD. Negative differences favor the LLM. |
+| `figures/figure_2.*` | Counts of shortlist inclusion and final selection across seeds. A fixed shortlist contributes ten uses from one request. Both figures include editable SVG, vector PDF and 600 dpi PNG. |
+| `source_data/` | Numeric CSVs including 120 strategy records, 240 candidate uses, counts, paired differences, and results limited to observed crossings |
+| `methods_and_captions.md`, `suite.json`, `sha256.json` | English methods and figure legends, model and experiment metadata, and file checksums |
+| Four case folders | Plans, splits, summaries, per-seed replies, YAML, fold assignments, training and test predictions and fitted parameters |
+
+The three-of-four XGBoost lists must overlap by at least two presets. The
+cross-model comparison allows a change of estimator family. Report the search
+space and shortlist policy with each estimate. Check how many endpoint labels
+were assigned by the fallback rule and examine the observed-only results.
+Review replies and cell-level files before sharing the archive.
+
+If the provider returns duplicate, incomplete or out-of-menu choices, or changes
+the reported model, the run stops before training. Review `failure.json` and
+the corresponding recommendation if present. No substitute choices are added.
+A new click starts a new run and may incur provider charges. A failed experiment
+does not yield a completed paper ZIP.
+
 ## Run a three-way comparison
 
 **Prerequisites.** Load a project, connect an OpenAI-compatible model in **Settings → LLM Assistant**, and prepare MATR using BatteryML. Use only trusted, locally preprocessed files under `data/processed/MATR`. BatteryML reads Python pickles. An untrusted pickle can execute code.

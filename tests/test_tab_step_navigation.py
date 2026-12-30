@@ -158,6 +158,7 @@ class TestAppWiring(unittest.TestCase):
             if arg.arg == "key" and isinstance(arg.value, ast.Constant)
         }
         self.assertIn("comparison_run", self.assigned["RUN_MODEL_BUSY_KEYS"])
+        self.assertIn("paper_suite_run", self.assigned["RUN_MODEL_BUSY_KEYS"])
         for name, required in (("PREPARE_BUSY_KEYS", "prep_run"), ("RUN_MODEL_BUSY_KEYS", "run_batteryml_btn")):
             keys = self.assigned[name]
             self.assertIn(required, keys)

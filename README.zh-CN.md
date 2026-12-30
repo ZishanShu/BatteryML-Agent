@@ -898,6 +898,15 @@ SOH 检查在 **Command & Run** 标签页），Agent Workflow 输入 `Use Ridge 
 如需[一键对比三种策略](docs/CONFIG_ADVISOR.md#run-a-three-way-comparison)，先加载项目、预处理 MATR，在 **Settings** 连接 **LLM Assistant**。
 在 **Run Model → Configuration** 选择 **MATR → RUL prediction → xgb → matr_1.yaml → cpu**，展开 **Compare default, LLM and Random Search**。
 
+**[一键运行完整论文实验](docs/CONFIG_ADVISOR.md#run-the-full-paper-suite)**。核对当前模型，点击 **Run full paper suite**，保持页面打开。
+程序会向当前 LLM Assistant 发送 22 次请求，服务商可能收取费用。实验固定使用种子 0–9，覆盖 XGBoost 参数与跨模型两种范围，每种范围都做一次固定候选和一次逐种子重新推荐、抽样。
+每个种子下，LLM 和随机搜索各提出 3 套配置，共用训练集五折选优。完成全部选优后才评估固定测试集，连同默认配置汇总 120 条结果。
+
+点击 **Download tables (Excel)** 获取两张可编辑论文表和八张源数据表。**Download paper suite ZIP** 还包含 LaTeX 表格、两张图（SVG、PDF、600 dpi PNG）、英文方法与图注、推荐理由、实际参数及逐电芯预测。
+图中的标准差反映同一测试集上跨种子的波动。检查补齐标签的数量，结合仅使用实际观测到阈值的测试电芯的结果一同解读。
+
+**单独运行自定义对照**时，可在 **Single comparison** 下调整以下设置。完整论文实验始终使用上方固定方案。
+
 - **Candidates per strategy** 默认设为 3。LLM 和随机搜索各自从同一菜单选出 3 套不重复的配置。默认菜单包含 4 套 XGBoost 参数，选择 **Method and configuration** 可扩展至 9 套跨模型配置。
 - **Number of seeds** 默认设为 5，从 **Seed** 开始连续运行，默认使用 0–4。每个种子下，两种策略共用 41 颗训练电芯的五折划分，各自按折外 MAE 最低选优，再与 BatteryML 默认配置一起在固定的 42 颗测试电芯上评估。
 - **Refresh both shortlists per seed** 默认关闭，两组候选列表在本次运行中保持不变，便于观察折分和拟合带来的波动。勾选后，每个种子都会重新请求 LLM 推荐并重新随机抽样。
