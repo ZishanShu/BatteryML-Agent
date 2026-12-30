@@ -1012,16 +1012,24 @@ When several files match, use **Protocol configuration** to pick one. The first
 registered configuration is the default. Check the exact path in **Selected
 config summary** and the output location under **Workspace dir**.
 
-For an optional [LLM configuration recommendation and comparison with defaults](docs/CONFIG_ADVISOR.md),
+For an optional [LLM configuration recommendation](docs/CONFIG_ADVISOR.md),
 open **Ask the LLM to choose a configuration**. Choose the scope and goal.
 Review the proposed YAML before accepting it. Training requires a separate action.
 
 For an automatic [three-way comparison](docs/CONFIG_ADVISOR.md#run-a-three-way-comparison),
 load a project, prepare MATR and connect **LLM Assistant**. Choose **MATR → RUL prediction → xgb → matr_1.yaml → cpu**.
-Set **Seed**, expand **Compare default, LLM and Random Search**, review the candidate
-menu and click **Run three-way comparison**. This requests fresh advice and trains
-the three selections. The project keeps a new archive under `config_comparisons/`
-with the rationale, parameters, training folds, per-cell predictions and metrics.
+Expand **Compare default, LLM and Random Search**. By default the connected LLM
+and Random Search each propose 3 distinct presets from the same menu. Each strategy
+selects its lowest-MAE preset using the same five folds of the 41 training cells.
+The fixed BatteryML baseline and both winners use the same 42 test cells.
+
+Set **Candidates per strategy** and **Number of seeds**. The default runs seeds
+0–4, starting at **Seed**. Leave **Refresh both shortlists per seed** off to hold both
+candidate lists fixed, or enable it to request new advice and redraw the random
+list for each seed. Review the menu and click **Run three-way comparison** once.
+Keep the page open. **Download comparison ZIP** includes means, sample standard
+deviations, paired MAE differences, rationales, settings and per-cell predictions.
+Each click saves a separate run under the project's `config_comparisons/`.
 
 Configurations available in this repository (examples):
 

@@ -1,4 +1,4 @@
-"""NP-06. Let an optional LLM pick one vetted, task-specific configuration.
+"""Let an optional LLM pick one vetted configuration or a fixed-size shortlist.
 
 Only a catalog ID crosses from model output to configuration generation. No
 paths, commands, Python, parameter values or YAML are accepted from a reply.
@@ -234,22 +234,30 @@ def _unique(pairs):
     return dict(pairs)
 
 
-def _parse(reply: str, choices: dict) -> tuple[str, str]:
+def _json_reply(reply: str):
     # Accept a single fenced JSON object, never extract JSON from surrounding prose.
     match = re.fullmatch(
         r"```(?:json)?\s*(.*?)\s*```", reply.strip(), flags=re.IGNORECASE | re.DOTALL
     )
-    obj = json.loads(match[1] if match else reply, object_pairs_hook=_unique)
+    return json.loads(match[1] if match else reply, object_pairs_hook=_unique)
+
+
+def _choice(key, reason, choices: dict) -> tuple[str, str]:
     if (
-        not isinstance(obj, dict)
-        or set(obj) != {"choice", "reason"}
-        or not isinstance(obj["choice"], str)
-        or obj["choice"] not in choices
-        or not isinstance(obj["reason"], str)
-        or not 1 <= len(obj["reason"].strip()) <= 500
+        not isinstance(key, str)
+        or key not in choices
+        or not isinstance(reason, str)
+        or not 1 <= len(reason.strip()) <= 500
     ):
         raise ValueError("Expected one catalog ID and a short reason")
-    return obj["choice"], obj["reason"].strip()
+    return key, reason.strip()
+
+
+def _parse(reply: str, choices: dict) -> tuple[str, str]:
+    obj = _json_reply(reply)
+    if not isinstance(obj, dict) or set(obj) != {"choice", "reason"}:
+        raise ValueError("Expected one catalog ID and a short reason")
+    return _choice(obj["choice"], obj["reason"], choices)
 
 
 class InvalidAdvice(ValueError):
@@ -278,7 +286,11 @@ def resolve(root: Path, request: dict, reply: str) -> dict:
     """Replay the choice against local YAML and check structure without execution."""
     expected = _checked(root, request)
     key, reason = _parse(reply, expected["choices"])
-    item = expected["choices"][key]
+    return _resolve_entry(root, expected, key, reason)
+
+
+def _resolve_entry(root, request, key, reason):
+    item = request["choices"][key]
     source = _source(root, request["task"], item["dataset"], item["model"])
     if not source or source[2] != item["source_sha256"]:
         raise ValueError("Configuration changed during the request")
@@ -295,8 +307,7 @@ def resolve(root: Path, request: dict, reply: str) -> dict:
     }
 
 
-def recommend(root: Path, request: dict, *, credentials: dict) -> dict:
-    request = _checked(root, request)
+def _request_record(request, credentials):
     exchange = {}
     raw = run_llm_prompt(
         request["prompt"],
@@ -312,7 +323,7 @@ def recommend(root: Path, request: dict, *, credentials: dict) -> dict:
         return redact(text)
 
     meta = exchange.get("response_meta", {})
-    record = {
+    return {
         "request": request,
         "model": clean(credentials["model"]),
         "returned_model": clean(meta.get("model")),
@@ -323,6 +334,11 @@ def recommend(root: Path, request: dict, *, credentials: dict) -> dict:
         "received_at": exchange["received_at"],
         "accepted": False,
     }
+
+
+def recommend(root: Path, request: dict, *, credentials: dict) -> dict:
+    request = _checked(root, request)
+    record = _request_record(request, credentials)
     try:
         if record["finish_reason"] not in {"stop", ""}:
             raise ValueError("Incomplete response")
@@ -335,3 +351,75 @@ def recommend(root: Path, request: dict, *, credentials: dict) -> dict:
         yaml_sha256=hashlib.sha256(result["yaml"].encode()).hexdigest(),
     )
     return {**result, "record": record}
+
+
+def _shortlist_request(request, budget):
+    prompt = request["prompt"].replace(
+        "Choose one model and settings", "Choose model configurations"
+    )
+    allowed = ", ".join(request["choices"])
+    return {
+        **request,
+        "budget": budget,
+        "system": (
+            f"Select exactly {budget} different preset IDs from the user's list. "
+            "Return only one JSON object mapping each selected ID to a short reason "
+            "(up to 12 words per reason). No duplicate keys, nested objects or extra fields. "
+            "Do not claim measured results or guaranteed improvement."
+        ),
+        "prompt": (
+            f"{prompt}\nChoose exactly {budget} distinct IDs for five-fold validation "
+            "on training cells. Each key must be one of the listed preset IDs. "
+            f"Allowed keys: {allowed}. Use one reason string as the value for each key."
+        ),
+    }
+
+
+def recommend_many(
+    root: Path, request: dict, *, credentials: dict, budget: int
+) -> dict:
+    """One request, exactly K approved presets. Never fill gaps with other choices."""
+    if type(budget) is not int or not 1 <= budget <= len(request["choices"]):
+        raise ValueError("Invalid shortlist size")
+    if budget == 1:
+        result = recommend(root, request, credentials=credentials)
+        record = result.pop("record")
+        items = [result]
+    else:
+        request = _checked(root, request)
+        if request["mode"] not in ("xgb", "method"):
+            raise ValueError("The shortlist requires a fixed dataset")
+        record = _request_record(_shortlist_request(request, budget), credentials)
+        try:
+            if record["finish_reason"] not in {"stop", ""}:
+                raise ValueError("Incomplete response")
+            reply = _json_reply(record["reply"])
+            # A provider may wrap the mapping in a JSON array, or emit
+            # separate mappings per choice. Preserve order and check for
+            # duplicate keys across the entire response before counting.
+            if isinstance(reply, list):
+                if not all(isinstance(row, dict) and row for row in reply):
+                    raise ValueError("Expected non-empty preset mappings")
+                reply = _unique([pair for row in reply for pair in row.items()])
+            if not isinstance(reply, dict) or len(reply) != budget:
+                raise ValueError("Wrong number of recommendations")
+            expected = _checked(root, request)
+            items = [
+                _resolve_entry(
+                    root, expected, *_choice(key, reason, expected["choices"])
+                )
+                for key, reason in reply.items()
+            ]
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise InvalidAdvice(record) from exc
+    record.update(
+        accepted=True,
+        budget=budget,
+        choices=[item["choice"] for item in items],
+        reasons={item["choice"]: item["reason"] for item in items},
+        yaml_hashes={
+            item["choice"]: hashlib.sha256(item["yaml"].encode()).hexdigest()
+            for item in items
+        },
+    )
+    return {"record": record, "items": items}

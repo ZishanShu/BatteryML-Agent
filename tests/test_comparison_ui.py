@@ -1,4 +1,4 @@
-"""NP-08. Exercise the Streamlit controls with a synthetic backend and no network."""
+"""Exercise the matched-budget Streamlit controls with no network."""
 
 import unittest
 from unittest.mock import patch
@@ -36,11 +36,32 @@ class TestComparisonPanel(_RunModelHarness, unittest.TestCase):
         kwargs["progress"]("Synthetic training stage")
         metrics = {
             "mae_cycles": 2.0,
+            "cv_mae_cycles": 3.0,
             "rmse_cycles": 2.0,
             "mape_pct": 1.0,
             "r2": None,
             "delta_mae_cycles": 0.0,
             "acc15_pct": 100.0,
+        }
+        seeds = kwargs["seeds"]
+        budget = kwargs["budget"]
+        summary = {
+            key: {"mean": x, "std": 0.0 if len(seeds) > 1 and x is not None else None}
+            for key, x in metrics.items()
+        }
+        if len(seeds) > 1:
+            summary["rmse_cycles"]["std"] = 0.00036
+        paired = {
+            "mean": 0.0,
+            "std": summary["mae_cycles"]["std"],
+            "wins": 0,
+            "ties": len(seeds),
+            "losses": 0,
+        }
+        short = list(kwargs["preview"])[:budget]
+        arms = {
+            arm: {"choice": short[0], **metrics}
+            for arm in ("default", "llm", "random_search")
         }
         return {
             "directory": str(self.project / "config_comparisons" / "synthetic"),
@@ -48,16 +69,28 @@ class TestComparisonPanel(_RunModelHarness, unittest.TestCase):
             "report": {
                 "model": "synthetic",
                 "returned_model": "synthetic-version",
-                "reason": "**synthetic rationale**",
                 "padded_test_labels": 2,
-                "draws": ["xgb_short"],
-                "arms": {
-                    arm: {"choice": choice, **metrics}
-                    for arm, choice in zip(
-                        ("default", "llm", "random_search"),
-                        ("xgb_default", "xgb_medium", "xgb_short"),
-                    )
+                "seeds": seeds,
+                "budget": budget,
+                "refresh": kwargs["refresh"],
+                "summary": dict.fromkeys(arms, summary),
+                "paired": {
+                    "llm_minus_default": paired,
+                    "llm_minus_random_search": paired,
                 },
+                "runs": [
+                    {
+                        "seed": seed,
+                        "draws": short,
+                        "arms": arms,
+                        "cv_mae_cycles": {name: 3.0 for name in short},
+                        "recommendations": {
+                            name: f"**synthetic rationale** {name} ({seed if kwargs['refresh'] else seeds[0]})"
+                            for name in short
+                        },
+                    }
+                    for seed in seeds
+                ],
             },
         }
 
@@ -80,7 +113,15 @@ class TestComparisonPanel(_RunModelHarness, unittest.TestCase):
         self.click()
         args = self.run_comparison.call_args.kwargs
         self.assertEqual(args["project"], self.project)
-        self.assertEqual((args["mode"], args["seed"], args["budget"]), ("xgb", 17, 3))
+        self.assertEqual(
+            (args["mode"], args["seeds"], args["budget"]),
+            ("xgb", list(range(17, 22)), 3),
+        )
+        self.assertNotIn("seed", args)
+        self.assertFalse(args["refresh"])
+        self.assertTrue(
+            any("Seeds 17–21 · 1 LLM request" in m.value for m in page.caption)
+        )
         self.assertEqual(len(args["preview"]), 4)
         self.assertEqual(
             args["credentials"],
@@ -94,7 +135,9 @@ class TestComparisonPanel(_RunModelHarness, unittest.TestCase):
         self.assertHealthy(page)
         self.run_comparison.assert_called_once()
         self.assertEqual(self.command(page), before)
-        self.assertIn("**synthetic rationale**", [t.value for t in page.text])
+        self.assertIn(
+            "**synthetic rationale** xgb_default (17)", [t.value for t in page.text]
+        )
         self.assertIn(
             "comparison_download", [d.key for d in page.get("download_button")]
         )
@@ -102,6 +145,21 @@ class TestComparisonPanel(_RunModelHarness, unittest.TestCase):
         self.assertEqual(
             list(table["Selection"]), ["BatteryML default", "LLM", "Random Search"]
         )
+        self.assertEqual(table.iloc[0]["MAE"], "2.00 ± 0.00")
+        self.assertEqual(table.iloc[0]["CV MAE"], "3.00 ± 0.00")
+        self.assertEqual(table.iloc[0]["R²"], "—")
+        self.assertEqual(table.iloc[0]["RMSE"], "2.00 ± 0.00036")
+        detail = next(t.value for t in page.dataframe if "Seed" in t.value)
+        self.assertEqual(
+            list(detail["Seed"]), [s for s in range(17, 22) for _ in range(3)]
+        )
+        paired = next(t.value for t in page.dataframe if "LLM wins" in t.value)
+        self.assertEqual(list(paired["Ties"]), [5, 5])
+        candidates = next(
+            t.value for t in page.dataframe if "Training CV MAE" in t.value
+        )
+        self.assertEqual(list(candidates["LLM"]), ["Selected", "Eligible", "Eligible"])
+        self.assertEqual(list(candidates["Random Search"]), list(candidates["LLM"]))
         self.assertNotIn(
             "synthetic-test-key", repr(page.session_state["run_comparison_result"])
         )
@@ -114,10 +172,15 @@ class TestComparisonPanel(_RunModelHarness, unittest.TestCase):
         page = self.page
         self.select(page, "comparison_mode", "method")
         page.number_input(key="comparison_budget").set_value(1).run()
+        page.number_input(key="comparison_count").set_value(1).run()
         self.click()
         args = self.run_comparison.call_args.kwargs
         self.assertEqual((args["mode"], args["budget"]), ("method", 1))
         self.assertEqual(len(args["preview"]), 9)
+        self.assertEqual(args["seeds"], [0])
+        table = next(t.value for t in page.dataframe if "Δ MAE" in t.value)
+        self.assertEqual(table.iloc[0]["MAE"], "2.00")
+        self.assertTrue(any("Sample SD requires" in c.value for c in page.caption))
         self.run_comparison.side_effect = config_comparison.ComparisonError(
             "Synthetic failure"
         )
@@ -145,3 +208,42 @@ class TestComparisonPanel(_RunModelHarness, unittest.TestCase):
         self.assertHealthy(page)
         self.assertTrue(page.button(key="comparison_run").disabled)
         self.run_comparison.assert_not_called()
+
+    def test_refresh_inspection_and_stale_seed_controls(self):
+        page = self.page
+        self.click()
+        page.checkbox(key="comparison_refresh").check().run()
+        self.assert_cleared()
+        page.number_input(key="comparison_count").set_value(3).run()
+        self.assertTrue(
+            any("Seeds 0–2 · 3 LLM requests" in c.value for c in page.caption)
+        )
+        self.click()
+        args = self.run_comparison.call_args.kwargs
+        self.assertTrue(args["refresh"])
+        self.assertEqual(args["seeds"], [0, 1, 2])
+        self.select(page, "comparison_inspect", 2)
+        self.assertIn(
+            "**synthetic rationale** xgb_default (2)", [t.value for t in page.text]
+        )
+        self.assertEqual(self.run_comparison.call_count, 2)
+        page.number_input(key="comparison_count").set_value(2).run()
+        self.assert_cleared()
+        self.click()
+        self.assertEqual(self.value(page, "comparison_inspect"), 0)
+        page.number_input(key="comparison_budget").set_value(4).run()
+        self.assert_cleared()
+        self.assertTrue(any("entire menu" in m.value for m in page.info))
+
+    def test_seed_overflow_stops_batch_before_any_request(self):
+        page = self.page
+        page.number_input(key="run_seed_input").set_value(2**31 - 4).run()
+        self.assertHealthy(page)
+        self.assertTrue(page.button(key="comparison_run").disabled)
+        self.assertTrue(any("2147483647" in m.value for m in page.info))
+        self.assert_cleared()
+        page.number_input(key="comparison_count").set_value(4).run()
+        self.click()
+        self.assertEqual(self.run_comparison.call_args.kwargs["seeds"][-1], 2**31 - 1)
+        page.number_input(key="run_seed_input").set_value(123).run()
+        self.assert_cleared()

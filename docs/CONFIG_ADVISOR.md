@@ -31,36 +31,60 @@ For MATR the other choices are Ridge with default penalty or alpha 10, PLSR with
 
 **Prerequisites.** Load a project, connect an OpenAI-compatible model in **Settings → LLM Assistant**, and prepare MATR using BatteryML. Use only trusted, locally preprocessed files under `data/processed/MATR`. BatteryML reads Python pickles. An untrusted pickle can execute code.
 
-1. Open **Run Model → Configuration**. Select **MATR → RUL prediction → xgb → matr_1.yaml** and **cpu**. Set **Seed** to a fixed integer such as 0. The primary split has 41 training and 42 test cells. The task is total cycle life using early features through source cycle 100.
-2. Expand **Compare default, LLM and Random Search**. Check the model name and candidate table. Choose **XGBoost parameters** to isolate hyperparameter selection or **Method and configuration** to allow Ridge, PLSR and PCR too. The unchanged XGBoost preset is the baseline in both cases.
-3. Set **Random Search draws** before running. The default is 3. Set it to **1** for a single random pick against a single LLM choice. Higher budgets give Random Search more candidates and training feedback. With the full menu, the search covers every preset.
-4. Click **Run three-way comparison** once. This authorizes local training from the displayed menu. Stay on the page until the table appears. Click **Download comparison ZIP** to copy the results. The standalone **Get recommendation** action still gives advice only.
+1. Open **Run Model → Configuration**. Select **MATR → RUL prediction → xgb → matr_1.yaml** and **cpu**. The goal is to predict total cycle life from early features through source cycle 100. BatteryML's default XGBoost configuration stays fixed as the baseline.
+2. Expand **Compare default, LLM and Random Search**. Check the connected model and the candidate table. Choose **XGBoost parameters** for four presets or **Method and configuration** for nine presets across XGBoost, Ridge, PLSR and PCR.
+3. Set **Candidates per strategy** (K, default 3). The LLM recommends K distinct presets with a reason for each. Random Search samples K distinct presets uniformly without replacement from the same menu. Both lists may include the default.
+4. Set **Seed** and **Number of seeds** (1–30). The app runs consecutive seeds from the starting value. The defaults run seeds 0 through 4 on the same 41 training and 42 test cells.
+5. Choose whether to **Refresh both shortlists per seed**. Review the settings and click **Run three-way comparison** once. Stay on the page until the table appears. The separate **Get recommendation** button still gives advice only.
+6. Use **Inspect shortlist for seed** to compare the drawn presets with the LLM recommendations and reasons for that seed. Click **Download comparison ZIP** to copy the results.
+
+### Choose which variation to measure
+
+| Refresh both shortlists per seed | Candidate generation | What can vary across seeds |
+| --- | --- | --- |
+| Off (default) | One request to the connected LLM and one random draw of K presets using the first seed. Reuse both lists throughout the run. | Training folds, randomized fits and the resulting winners |
+| On | One fresh LLM request and one new random draw per seed | Candidate lists as well as folds, fits and winners |
+
+Start with refresh off to assess how sensitive the results are to training variation for the chosen lists. Enable refresh to evaluate the whole selection process. Fresh requests can repeat earlier answers. A model-training seed does not guarantee a reproducible LLM reply.
+
+With K = 1 each strategy has only one eligible winner. With K = 3 from four XGBoost presets, the lists must overlap by at least two. With K equal to the menu size, both strategies evaluate the full menu and must select the same winner. Equal K matches the number of candidates evaluated per strategy. Inference costs and fitting times can differ.
 
 ### How the comparison works
 
-The app reads the trusted primary cells once. It verifies the reference YAML, cell identities, split sizes, disjoint sets and early-cycle inputs. The feature extractor sees only the first 99 retained records after preprocessing drops source cycle 1. The native label annotator uses the full trajectory separately. No cell data or model scores enter the LLM prompt.
+The app reads the trusted primary cells once. It verifies the reference YAML, cell identities, split sizes, disjoint sets and early-cycle inputs. The feature extractor sees the first 99 retained records after preprocessing drops source cycle 1. The native label annotator uses the full trajectory separately. The LLM receives task and catalog metadata only. The app collects all replies before training. It stops and records the failure if a reply contains duplicate, unknown or missing choices or if the reported model changes between requests.
 
-The button always makes a fresh request to the current session's LLM with the accuracy goal. The response must contain a catalog ID and a rationale. An invalid response stops the trial and leaves a failure record. No preset is silently substituted. The app records one run per click and never updates the original YAML or launches the ordinary Command & Run path.
+For each seed, all candidates share the same shuffled five folds of the **training cells**. Each fit learns feature and log-lifetime scaling from its training fold alone. The app pools the 41 out-of-fold predictions and calculates MAE in cycles. Each strategy selects the lowest MAE within its own list. Ties go to the earlier preset in the fixed catalog order. Shared candidates reuse the same fits.
 
-Random Search samples without replacement from the same menu, including the default. All candidates use identical shuffled five-fold partitions of the **training cells**. Feature and log-lifetime scaling are fitted afresh on each training fold. Only drawn candidates are eligible to win Random Search. Lowest pooled out-of-fold MAE wins, with ties going to the first draw. The app saves the selections before predicting on test cells. The default and LLM cross-validation scores are diagnostic only. Identical selections share one final fit and have identical predictions.
+The app records the selections for every seed before scoring any test cells. It refits the baseline and both winners on all 41 training cells, fitting each distinct configuration once per seed. XGBoost uses one CPU thread. No test score feeds back into selection.
 
-The seed controls the draws, folds and randomized estimators. XGBoost uses one CPU thread. The remote LLM can give a different answer on another call. Keep the original recommendation record and version details. A single split and seed cannot establish that a selection method generalizes. Avoid choosing a seed or menu based on test performance.
+### Read the results
+
+- **Mean and SD** summarize each strategy's per-seed metrics. The sample SD uses the number of seeds minus one in the denominator and is unavailable for a single seed. A deterministic baseline can have zero test SD even when its cross-validation MAE changes. Every seed reuses the same test cells, so this SD does not estimate uncertainty across independent test populations.
+- **Paired MAE differences** subtract the default or Random Search MAE from LLM MAE within each seed. Negative values favor the LLM strategy. Check which configurations won before interpreting ties. Choose the menu and seed range before looking at test results.
+- **Test metrics** use cycles for MAE and RMSE and percentages for MAPE and Acc@15. R² is undefined for a constant target. BatteryML uses the cycle after the last recorded one when an 80% crossing was never observed. Check the padding counts and observed-only scores. Restricting evaluation to observed crossings still leaves any padded training labels in the fit.
 
 ### What gets saved
 
-Each click that passes preflight creates `<project>/config_comparisons/matr_<UTC>_<id>/`. Successful runs contain a ZIP and its unpacked files. The ZIP contains only files for this comparison. Review the model's rationale before sharing it. An assistant's claim about expected accuracy is a hypothesis.
+Each click that passes preflight creates `<project>/config_comparisons/matr_<UTC>_<id>/`. A successful run contains a ZIP and its unpacked files. Review the model's rationales before sharing them.
 
-| File | Contents |
+| Top-level files | Contents |
 | --- | --- |
-| `plan.json`, `split.json` | Task, seed, versions, ordered menu, draws, cell IDs, padding counts and input fingerprints |
-| `recommendation.json` | Prompt, redacted response, requested and reported model, temperature, timestamps, choice and reason |
-| `selection.json`, `folds.csv` | Draws, training MAEs, selected IDs, exact fit arguments including RNG and thread settings, out-of-fold predictions |
-| `default.yaml`, `llm.yaml`, `random_search.yaml` | Presets for the three arms. For replay also apply the runtime arguments in `selection.json`. |
-| `fitted_parameters.json` | Fitted estimator settings, including resolved XGBoost defaults and boosting rounds |
-| `predictions.csv`, `metrics.csv`, `comparison.json` | Aligned per-cell labels, padding flags and predictions, metrics by arm, plus scores limited to observed crossings |
+| `plan.json`, `split.json` | Seeds, budget, ordered menu, versions, cell IDs, padding counts and input fingerprints |
+| `summary.csv`, `paired_mae.csv` | Means and sample SDs by strategy, paired MAE differences and win, tie and loss counts |
+| `metrics.csv`, `comparison.json` | Per-seed results and the combined report with selection frequencies in `choice_counts` |
 | `sha256.json` | Checksums of the other ZIP members |
 
-The primary score is test MAE in cycles. Negative Δ MAE indicates an improvement over the default. RMSE uses cycles, MAPE and Acc@15 use percentages, and R² is undefined for a constant target. Check padding counts before interpreting scores. For cells without a measured 80% crossing, BatteryML substitutes the cycle after the last recorded one. The observed-only analysis uses the same trained models. It cannot eliminate the impact of padded training labels.
+Multi-seed runs keep the following evidence in each `seed_<n>/` folder. A single-seed run keeps it at the top level.
+
+| Per-seed files | Contents |
+| --- | --- |
+| `recommendation.json` | Prompt, redacted reply, requested and reported model, timestamps, preset IDs and reasons |
+| `selection.json`, `folds.csv` | Candidate lists, training MAEs, winning IDs, fit arguments, fold membership and out-of-fold predictions |
+| `default.yaml`, `llm.yaml`, `random_search.yaml` | Final presets for each strategy. For replay also apply the seed and thread settings in `selection.json`. |
+| `fitted_parameters.json` | Fitted estimator settings, including resolved XGBoost defaults and boosting rounds |
+| `predictions.csv`, `metrics.csv`, `comparison.json` | Aligned per-cell labels, padding flags and predictions, metrics by strategy and scores limited to observed crossings |
+
+When both lists stay fixed, each seed folder contains a copy of the same recommendation record. Check `shortlist_source_seed` in each run and `llm_requests` in the plan to count actual requests.
 
 A failed run may contain `failure.json` and partial records. Check the stage before repeating the trial. For validation failures, inspect the original files, registered presets and installed packages. For a rejected selection, inspect `recommendation.json` if present. Keep failures when assessing recommendation reliability.
 
